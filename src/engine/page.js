@@ -1,112 +1,11 @@
-// Geometria da foto (bordas, perspectiva, página dupla), luz do papel e figuras.
+// Medidas do recorte, luz do papel, bordas fora de tom e figuras.
 import { fromRGBA, resize, components, dilate, median } from './img.js';
 
-/* ---------- achar a página na foto ---------- */
-
-const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-function hull(p) {
-  p.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const half = (pts) => { const h = []; for (const q of pts) { while (h.length > 1 && cross(h[h.length - 2], h[h.length - 1], q) <= 0) h.pop(); h.push(q); } h.pop(); return h; };
-  return [...half(p), ...half(p.slice().reverse())];
-}
-const area = (q) => Math.abs(q.reduce((s, a, i) => { const b = q[(i + 1) % q.length]; return s + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2;
-
-// Reduz o contorno convexo a quatro cantos, tirando sempre o lado que menos acrescenta área.
-function quadOf(h) {
-  h = h.slice();
-  while (h.length > 4) {
-    let best = -1, add = Infinity, pt = null;
-    const n = h.length;
-    for (let i = 0; i < n; i++) {
-      const a = h[(i + n - 1) % n], b = h[i], c = h[(i + 1) % n], d = h[(i + 2) % n];
-      const r = [b[0] - a[0], b[1] - a[1]], s = [c[0] - d[0], c[1] - d[1]], den = r[0] * s[1] - r[1] * s[0];
-      if (Math.abs(den) < 1e-9) continue;
-      const t = ((d[0] - a[0]) * s[1] - (d[1] - a[1]) * s[0]) / den, u = ((d[0] - a[0]) * r[1] - (d[1] - a[1]) * r[0]) / den;
-      if (t < 1 || u < 1) continue;
-      const x = [a[0] + r[0] * t, a[1] + r[1] * t], e = area([b, x, c]);
-      if (e < add) { add = e; best = i; pt = x; }
-    }
-    if (best < 0) return null;
-    const n1 = (best + 1) % h.length;
-    h[best] = pt;
-    h.splice(n1, 1);
-  }
-  return h.length === 4 ? h : null;
-}
-
-const FULL = [[0, 0], [1, 0], [1, 1], [0, 1]];
-
-// Cantos em frações da imagem: superior esquerdo, superior direito, inferior direito, inferior esquerdo.
-export function findQuad(g) {
-  const s = Math.min(1, 420 / Math.max(g.w, g.h)), t = resize(resize(g, Math.round(g.w * s), Math.round(g.h * s)), Math.round((g.w * s) / 2), Math.round((g.h * s) / 2));
-  const { w, h, d } = t, hist = new Float64Array(256), n = w * h;
-  for (const v of d) hist[v]++;
-  let sum = 0;
-  hist.forEach((c, i) => { sum += c * i; });
-  let wb = 0, sb = 0, best = -1, th = 128;
-  for (let i = 0; i < 256; i++) {
-    wb += hist[i]; sb += i * hist[i];
-    if (!wb || wb === n) continue;
-    const v = wb * (n - wb) * (sb / wb - (sum - sb) / (n - wb)) ** 2;
-    if (v > best) { best = v; th = i; }
-  }
-  const mask = d.map((v) => (v > th ? 1 : 0));
-  let m = dilate(mask, w, h, 3, 3);
-  m = dilate(m.map((v) => 1 - v), w, h, 3, 3).map((v) => 1 - v);
-  const { lab, stats } = components(m, w, h);
-  let id = 0;
-  for (let i = 1; i < stats.length; i++) if (!id || stats[i].area > stats[id].area) id = i;
-  if (!id || stats[id].area < 0.2 * n) return { quad: FULL, found: false };
-  const pts = [];
-  for (let y = 0; y < h; y++) {
-    let a = -1, b = -1;
-    for (let x = 0; x < w; x++) if (lab[y * w + x] === id) { if (a < 0) a = x; b = x; }
-    if (a >= 0) pts.push([a, y], [b + 1, y], [a, y + 1], [b + 1, y + 1]);
-  }
-  const q = quadOf(hull(pts));
-  if (!q || stats[id].area / area(q) < 0.8 || area(q) > 0.97 * n) return { quad: FULL, found: false };
-  const c = q.map(([x, y]) => [Math.max(0, Math.min(1, x / w)), Math.max(0, Math.min(1, y / h))]);
-  const by = (f) => c.slice().sort((a, b) => f(a) - f(b))[0];
-  const o = [by((p) => p[0] + p[1]), by((p) => p[1] - p[0]), by((p) => -p[0] - p[1]), by((p) => p[0] - p[1])];
-  return new Set(o).size === 4 ? { quad: o, found: true } : { quad: FULL, found: false };
-}
+/* ---------- medidas do recorte ---------- */
 
 const dist = (a, b, w, h) => Math.hypot((a[0] - b[0]) * w, (a[1] - b[1]) * h);
 export function quadSize(q, w, h) {
   return [(dist(q[0], q[1], w, h) + dist(q[3], q[2], w, h)) / 2, (dist(q[0], q[3], w, h) + dist(q[1], q[2], w, h)) / 2];
-}
-
-function homography(q, w, h) {
-  // Quadrado unitário -> quadrilátero em pixels.
-  const [a, b, c, d] = q.map(([x, y]) => [x * w, y * h]);
-  const dx1 = b[0] - c[0], dx2 = d[0] - c[0], dx3 = a[0] - b[0] + c[0] - d[0], dy1 = b[1] - c[1], dy2 = d[1] - c[1], dy3 = a[1] - b[1] + c[1] - d[1];
-  const den = dx1 * dy2 - dx2 * dy1, g = (dx3 * dy2 - dx2 * dy3) / den, k = (dx1 * dy3 - dx3 * dy1) / den;
-  return [b[0] - a[0] + g * b[0], d[0] - a[0] + k * d[0], a[0], b[1] - a[1] + g * b[1], d[1] - a[1] + k * d[1], a[1], g, k];
-}
-
-// Recorte retificado. u0..u1: faixa horizontal usada (para separar páginas duplas).
-export function warp(src, sw, sh, quad, u0, u1, W, H) {
-  const m = homography(quad, sw, sh), out = new Uint8ClampedArray(W * H * 4);
-  for (let y = 0; y < H; y++) {
-    const v = (y + 0.5) / H;
-    for (let x = 0; x < W; x++) {
-      const u = u0 + ((x + 0.5) / W) * (u1 - u0), z = m[6] * u + m[7] * v + 1;
-      const sx = Math.max(0, Math.min(sw - 1.001, (m[0] * u + m[1] * v + m[2]) / z - 0.5)), sy = Math.max(0, Math.min(sh - 1.001, (m[3] * u + m[4] * v + m[5]) / z - 0.5));
-      const ix = sx | 0, iy = sy | 0, fx = sx - ix, fy = sy - iy, p = (iy * sw + ix) * 4, r = p + sw * 4, o = (y * W + x) * 4;
-      for (let c = 0; c < 3; c++) out[o + c] = (src[p + c] * (1 - fx) + src[p + 4 + c] * fx) * (1 - fy) + (src[r + c] * (1 - fx) + src[r + 4 + c] * fx) * fy;
-      out[o + 3] = 255;
-    }
-  }
-  return out;
-}
-
-// Posição da lombada (0..1) em uma imagem já retificada: a faixa mais escura perto do meio.
-export function findGutter(g) {
-  const t = resize(g, 200, 100), col = new Float64Array(200);
-  for (let x = 0; x < 200; x++) { const v = []; for (let y = 5; y < 95; y++) v.push(t.d[y * 200 + x]); v.sort((a, b) => a - b); col[x] = v[60]; }
-  let best = 100, bv = Infinity;
-  for (let x = 70; x <= 130; x++) { const v = (col[x - 1] + col[x] * 2 + col[x + 1]) / 4 + Math.abs(x - 100) * 0.12; if (v < bv) { bv = v; best = x; } }
-  return (best + 0.5) / 200;
 }
 
 /* ---------- luz do papel ---------- */
@@ -153,13 +52,124 @@ export function flatten(px, w, h) {
   }
   const K = [0, 1, 2].map(fit), gw = 64, gh = Math.round((64 * h) / w), G = [0, 1, 2].map(() => new Float32Array((gw + 1) * (gh + 1)));
   for (let j = 0; j <= gh; j++) for (let i = 0; i <= gw; i++) { const f = basis((i / gw) * 2 - 1, (j / gh) * 2 - 1); K.forEach((k, c) => { G[c][j * (gw + 1) + i] = 250 / Math.max(60, Math.min(255, at(k, f))); }); }
-  const out = new Uint8ClampedArray(px.length);
+  const side = gutterLight(px, w, h, G, gw, gh), out = new Uint8ClampedArray(px.length), sw = 129;
   for (let y = 0; y < h; y++) {
-    const v = (y / h) * gh, j = v | 0, fy = v - j;
+    const v = (y / h) * gh, j = v | 0, fy = v - j, sy = Math.max(0, Math.min(2.999, (y / h) * 4 - 0.5)), sj = sy | 0, sf = sy - sj;
     for (let x = 0; x < w; x++) {
-      const u = (x / w) * gw, i = u | 0, fx = u - i, p = (y * w + x) * 4, q = j * (gw + 1) + i;
-      for (let c = 0; c < 3; c++) { const g = G[c]; out[p + c] = px[p + c] * ((g[q] * (1 - fx) + g[q + 1] * fx) * (1 - fy) + (g[q + gw + 1] * (1 - fx) + g[q + gw + 2] * fx) * fy); }
+      const u = (x / w) * gw, i = u | 0, fx = u - i, p = (y * w + x) * 4, q = j * (gw + 1) + i, sx = (x / w) * 128, si = sx | 0, se = sx - si, a = sj * sw + si;
+      const k = side ? (side[a] * (1 - se) + side[a + 1] * se) * (1 - sf) + (side[a + sw] * (1 - se) + side[a + sw + 1] * se) * sf : 1;
+      for (let c = 0; c < 3; c++) {
+        const g = G[c], z = px[p + c] * k * ((g[q] * (1 - fx) + g[q + 1] * fx) * (1 - fy) + (g[q + gw + 1] * (1 - fx) + g[q + gw + 2] * fx) * fy);
+        out[p + c] = z;
+      }
       out[p + 3] = 255;
+    }
+  }
+  return paperWhite(out, w, h);
+}
+
+// Sombras que sobraram: o tom do papel é seguido de célula em célula enquanto muda aos poucos. Figuras mudam de uma vez e ficam como estão.
+function paperWhite(px, w, h) {
+  const nx = 72, ny = Math.max(16, Math.round((72 * h) / w)), N = nx * ny, C = new Float32Array(N * 3), L = new Float32Array(N);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const v = [];
+    for (let y = ((j * h) / ny) | 0; y < (((j + 1) * h) / ny) | 0; y += 2) for (let x = ((i * w) / nx) | 0; x < (((i + 1) * w) / nx) | 0; x += 2) { const p = (y * w + x) * 4; v.push([px[p] + px[p + 1] + px[p + 2], p]); }
+    v.sort((a, b) => a[0] - b[0]);
+    const a = (v.length * 0.8) | 0, b = Math.max(a + 1, (v.length * 0.92) | 0), k = j * nx + i;
+    for (let t = a; t < b; t++) for (let c = 0; c < 3; c++) C[k * 3 + c] += px[v[t][1] + c] / (b - a);
+    L[k] = (C[k * 3] + C[k * 3 + 1] + C[k * 3 + 2]) / 3;
+  }
+  const ok = new Uint8Array(N), st = [];
+  for (let k = 0; k < N; k++) if (L[k] > 240 && Math.max(C[k * 3], C[k * 3 + 1], C[k * 3 + 2]) - Math.min(C[k * 3], C[k * 3 + 1], C[k * 3 + 2]) < 12) { ok[k] = 1; st.push(k); }
+  if (st.length < 0.15 * N) return px;
+  while (st.length) {
+    const k = st.pop(), x = k % nx, y = (k / nx) | 0;
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const X = x + a, Y = y + b, q = Y * nx + X;
+      if (X < 0 || Y < 0 || X >= nx || Y >= ny || ok[q] || L[q] < 105) continue;
+      const bx = x - a, by = y - b, back = bx >= 0 && by >= 0 && bx < nx && by < ny && ok[by * nx + bx] ? by * nx + bx : k;
+      if (Math.abs(L[q] / L[back] - 1) > 0.095) continue; // degrau de uma célula para outra: começo de figura
+      const e = L[q] / L[k]; let d = 0;
+      for (let c = 0; c < 3; c++) d = Math.max(d, Math.abs(C[q * 3 + c] / C[k * 3 + c] / e - 1));
+      if (Math.abs(e - 1) < 0.065 && d < 0.022) { ok[q] = 1; st.push(q); }
+    }
+  }
+  // Ganho por célula; onde há figura ou letra grande, vem das vizinhas.
+  const G = new Float32Array(N * 3), W = new Float32Array(N);
+  for (let k = 0; k < N; k++) if (ok[k]) { W[k] = 1; for (let c = 0; c < 3; c++) G[k * 3 + c] = 252 / C[k * 3 + c]; }
+  for (let it = 0; it < 90; it++) {
+    let left = 0;
+    for (let k = 0; k < N; k++) if (!ok[k]) {
+      const x = k % nx, y = (k / nx) | 0; let n = 0; const s = [0, 0, 0];
+      for (const q of [x ? k - 1 : -1, x < nx - 1 ? k + 1 : -1, y ? k - nx : -1, y < ny - 1 ? k + nx : -1]) if (q >= 0 && W[q]) { n++; for (let c = 0; c < 3; c++) s[c] += G[q * 3 + c]; }
+      if (n) { W[k] = 1; for (let c = 0; c < 3; c++) G[k * 3 + c] = s[c] / n; } else left++;
+    }
+    if (!left && it > 40) break;
+  }
+  for (let y = 0; y < h; y++) {
+    const v = Math.max(0, Math.min(ny - 1.001, ((y + 0.5) / h) * ny - 0.5)), j = v | 0, fy = v - j;
+    for (let x = 0; x < w; x++) {
+      const u = Math.max(0, Math.min(nx - 1.001, ((x + 0.5) / w) * nx - 0.5)), i = u | 0, fx = u - i, k = (j * nx + i) * 3, d = nx * 3, p = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        const z = px[p + c] * ((G[k + c] * (1 - fx) + G[k + 3 + c] * fx) * (1 - fy) + (G[k + d + c] * (1 - fx) + G[k + d + 3 + c] * fx) * fy);
+        px[p + c] = z > 222 ? 222 + (z - 222) * 1.5 : z; // o papel fica branco e o verso transparecendo some
+      }
+    }
+  }
+  return px;
+}
+
+// Sombra da dobra: escurece rumo a uma lateral, em toda a altura. Devolve o ganho por coluna em 4 faixas.
+function gutterLight(px, w, h, G, gw, gh) {
+  const N = 128, B = 4, out = new Float32Array((N + 1) * B).fill(1), lum = [];
+  let any = false;
+  for (let b = 0; b < B; b++) {
+    const row = [];
+    for (let i = 0; i <= N; i++) {
+      if (i > 28 && i < N - 28) { row.push(1); continue; }
+      const x = Math.min(w - 1, Math.round((i / N) * w)), v = [], x0 = Math.max(0, x - 1), x1 = Math.min(w - 1, x + 1);
+      for (let y = ((b * h) / B) | 0; y < ((b + 1) * h) / B; y += 4) { const q = Math.min(gh, Math.round((y / h) * gh)) * (gw + 1) + Math.round((x / w) * gw); let m = 0; for (const X of [x0, x, x1]) { const p = (y * w + X) * 4; m = Math.max(m, px[p] * G[0][q] + px[p + 1] * G[1][q] + px[p + 2] * G[2][q]); } v.push(m / 750); }
+      v.sort((c, d) => c - d); row.push(v[(v.length * 0.72) | 0]);
+    }
+    lum.push(row);
+  }
+  for (let b = 0; b < B; b++) for (const s of [0, 1]) {
+    let m = 0;
+    for (let k = 0; k <= 28; k++) { const i = s ? N - k : k; m = Math.max(m, lum[b][i]); const o = Math.max(0, (k - 16) / 12), g = Math.min(1, m) * (1 - o) + o; if (g < 0.97) any = true; out[b * (N + 1) + i] = 1 / Math.max(0.3, g > 0.985 ? 1 : g); }
+  }
+  return any ? out : null;
+}
+
+// Pinta de branco o que está fora do tom do papel e encosta na borda: mesa, capa por baixo, sombra ou a folha vizinha.
+export function cleanEdges(px, w, h) {
+  const f = Math.max(1, Math.max(w, h) / 1000), W = Math.floor(w / f), H = Math.floor(h / f), off = new Uint8Array(W * H);
+  let n = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const p = (Math.min(h - 1, Math.round((y + 0.5) * f)) * w + Math.min(w - 1, Math.round((x + 0.5) * f))) * 4; if (Math.min(px[p], px[p + 1], px[p + 2]) < 222) { off[y * W + x] = 1; n++; } }
+  if (n > 0.45 * W * H) return px;
+  const mx = Math.round(W * 0.055), my = Math.round(H * 0.045), wipe = new Uint8Array(W * H), seen = new Uint8Array(W * H);
+  const flood = (x0, y0) => {
+    if (!off[y0 * W + x0] || seen[y0 * W + x0]) return;
+    const st = [y0 * W + x0], all = []; let near = 0; seen[st[0]] = 1;
+    while (st.length) { const i = st.pop(), x = i % W, y = (i / W) | 0; all.push(i); if (x < mx || y < my || x >= W - mx || y >= H - my) near++; for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + a, Y = y + b, k = Y * W + X; if (X >= 0 && Y >= 0 && X < W && Y < H && off[k] && !seen[k]) { seen[k] = 1; st.push(k); } } }
+    if (near < 0.6 * all.length) return; // figura que sangra até a borda: fica
+    for (const i of all) { const x = i % W, y = (i / W) | 0; if (x < mx || y < my || x >= W - mx || y >= H - my) wipe[i] = 1; }
+  };
+  for (let x = 0; x < W; x++) { flood(x, 0); flood(x, H - 1); }
+  for (let y = 0; y < H; y++) { flood(0, y); flood(W - 1, y); }
+  const wide = dilate(wipe, W, H, 2, 2);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (wide[Math.min(H - 1, (y / f) | 0) * W + Math.min(W - 1, (x / f) | 0)]) { const p = (y * w + x) * 4; px[p] = px[p + 1] = px[p + 2] = 255; }
+  return px;
+}
+
+// Quantos pixels tirar de cada lado (esquerda, topo, direita, base) para não sobrar uma tira de outro tom.
+export function strips(px, w, h, max) {
+  const out = [0, 0, 0, 0], at = (s, d, t) => { const x = s === 0 ? d : s === 2 ? w - 1 - d : Math.min(w - 1, (t * w) | 0), y = s === 1 ? d : s === 3 ? h - 1 - d : Math.min(h - 1, (t * h) | 0); return (y * w + x) * 4; };
+  for (const s of [0, 1, 2, 3]) {
+    const lim = Math.round((s % 2 ? h : w) * max), g = Math.max(2, Math.round(Math.max(w, h) / 700));
+    for (let d = lim; d >= g; d--) {
+      let on = 0;
+      for (let k = 0; k < 90; k++) { const a = at(s, d - g, (k + 0.5) / 90), b = at(s, d + g, (k + 0.5) / 90); if (Math.abs(px[a] - px[b]) + Math.abs(px[a + 1] - px[b + 1]) + Math.abs(px[a + 2] - px[b + 2]) > 60) on++; }
+      if (on > 54) { out[s] = d + g; break; }
     }
   }
   return out;

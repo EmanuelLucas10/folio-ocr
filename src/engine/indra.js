@@ -62,6 +62,9 @@ export function estimateSkew(g, max = 45) {
   for (const a0 of new Set([0, grid[0][0], grid[1][0]]))
     for (let a = a0 - 2; a <= a0 + 2.001; a += 0.5) if (!near.has(a)) near.set(a, sharpness(fp, fine.h, a));
   let best = [...near].sort((a, b) => b[1] - a[1])[0][0], bv = -1, out = 0;
+  // No limite da busca não há pico de verdade, e um ângulo grande precisa de ganho claro sobre a página reta.
+  const gain = near.get(best) / near.get(0);
+  if (Math.abs(best) > max - 0.6 || (Math.abs(best) > 2.5 && gain < 1.25)) return 0;
   for (let k = -5; k <= 5; k++) { const a = best + k / 10, v = sharpness(fp, fine.h, a); if (v > bv) { bv = v; out = a; } }
   return Math.round(out * 10) / 10;
 }
@@ -428,10 +431,10 @@ export class Indra {
   }
 
   // Quartos de volta (anti-horário) do conteúdo e inclinação restante, em graus.
-  async findTurn(g, turn = true) {
+  async findTurn(g, turn = true, max = 20) {
     const s = Math.min(1, 1600 / Math.max(g.w, g.h));
     const small = s < 1 ? resize(g, round(g.w * s), round(g.h * s)) : g;
-    let a = estimateSkew(small), k = 0;
+    let a = max ? estimateSkew(small, max) : 0, k = 0;
     if (turn && this.S.orient) {
       const x = orientInput(Math.abs(a) >= 0.3 ? rotate(small, a) : small);
       const p = (await this.S.orient.run({ x: this.tensor(x, [1, 1, 768, 768]) })).p.data;
@@ -447,7 +450,7 @@ export class Indra {
         if ((await conf(rot90(up, 2))) <= (await conf(up))) k = 0;
       }
     }
-    if (k === 1 || k === 3) a = estimateSkew(rot90(small, -k));
+    if (k === 1 || k === 3) a = max ? estimateSkew(rot90(small, -k), max) : 0;
     return { quarter: k, skew: Math.abs(a) >= 0.3 ? a : 0 };
   }
 

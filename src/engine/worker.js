@@ -4,7 +4,9 @@ import { Indra, wordsOf } from './indra.js';
 import { MathReader } from './math.js';
 import { TableReader } from './table.js';
 import { fromRGBA, rot90 } from './img.js';
-import { findQuad, findGutter, quadSize, warp, flatten, measureLine, findGraphics, cutGraphic } from './page.js';
+import { quadSize, flatten, cleanEdges, strips, measureLine, findGraphics, cutGraphic } from './page.js';
+import { findPage, curveFor } from './find.js';
+import { sheet, remap, lineField } from './curve.js';
 
 const HF = 'https://huggingface.co/datalab-to/indra-ocr/resolve/v1.2.0/';
 const MAX = 2600;
@@ -59,36 +61,51 @@ async function load(opts, note) {
 }
 
 // Gira a imagem colorida: quartos de volta e depois a inclinação fina.
-async function straighten(p, quarter, skew) {
+async function straighten(p, quarter, skew, white) {
   if (!quarter && !skew) return p;
   const bmp = await createImageBitmap(new ImageData(p.d, p.w, p.h)), odd = quarter % 2, w = odd ? p.h : p.w, h = odd ? p.w : p.h;
   const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true });
   const e = (3 * p.w + 5) * 4;
-  ctx.fillStyle = `rgb(${p.d[e]},${p.d[e + 1]},${p.d[e + 2]})`; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = white ? '#fff' : `rgb(${p.d[e]},${p.d[e + 1]},${p.d[e + 2]})`; ctx.fillRect(0, 0, w, h);
   ctx.translate(w / 2, h / 2); ctx.rotate((quarter * Math.PI) / 2 - (skew * Math.PI) / 180);
   ctx.imageSmoothingQuality = 'high'; ctx.drawImage(bmp, -p.w / 2, -p.h / 2); bmp.close();
   return { d: ctx.getImageData(0, 0, w, h).data, w, h };
 }
 
+async function small(r) {
+  const k = 320 / Math.max(r.w, r.h), c = new OffscreenCanvas(Math.max(1, Math.round(r.w * k)), Math.max(1, Math.round(r.h * k))), bmp = await createImageBitmap(new ImageData(r.d, r.w, r.h)), x = c.getContext('2d');
+  x.imageSmoothingQuality = 'high'; x.drawImage(bmp, 0, 0, c.width, c.height); bmp.close();
+  return c.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+}
+// Nitidez do centro da imagem: energia das diferenças finas em relação ao contraste.
+function focus(d, w, h) {
+  let s = 0, n = 0, m = 0, q = 0;
+  for (let y = (h * 0.2) | 0; y < h * 0.8; y++) for (let x = (w * 0.2) | 0; x < w * 0.8; x++) { const p = (y * w + x) * 4 + 1, v = d[p], l = 4 * v - d[p - 4] - d[p + 4] - d[p - w * 4] - d[p + w * 4]; s += l * l; m += v; q += v * v; n++; }
+  return s / n / Math.max(30, q / n - (m / n) ** 2);
+}
+
 const api = {
   init(a) { base = a.base; },
 
-  async analyze({ blob }) {
-    const p = await pixels(blob, 1600), g = fromRGBA(p.d, p.w, p.h), { quad, found } = findQuad(g), [qw, qh] = quadSize(quad, p.w, p.h);
-    const spread = qw / qh > 1.12, W = 400, H = Math.max(50, Math.round((400 * qh) / qw));
-    return { quad, found, spread, gutter: spread ? findGutter(fromRGBA(warp(p.d, p.w, p.h, quad, 0, 1, W, H), W, H)) : 0.5 };
+  // pages: 1 = uma página, 2 = livro aberto, 0 = descobrir. fast: só os cantos, para a câmera ao vivo.
+  async analyze({ blob, bitmap, cover, pages = 0, fast }) {
+    const p = await pixels(blob || bitmap, fast ? 480 : 1600), r = findPage(p.d, p.w, p.h, { cover, pages, fast });
+    return fast ? { ...r, focus: focus(p.d, p.w, p.h) } : r;
   },
 
-  async cut({ blob, quad, spread, gutter, turn = 0 }) {
-    const p = await pixels(blob), [qw, qh] = quadSize(quad, p.w, p.h), full = quad.every(([x, y]) => (x === 0 || x === 1) && (y === 0 || y === 1));
+  async cut({ blob, quad, spread, gutter, turn = 0, curve, cover }) {
+    const p = await pixels(blob), [qw, qh] = quadSize(quad, p.w, p.h), full = quad.every(([x, y]) => (x === 0 || x === 1) && (y === 0 || y === 1)), q = quad.map(([x, y]) => [x * p.w, y * p.h]);
+    if (!curve && !cover && !full) curve = curveFor(p.d, p.w, p.h, quad);
     const out = [];
     for (const [a, b] of spread ? [[0, gutter], [gutter, 1]] : [[0, 1]]) {
-      const w0 = qw * (b - a), s = Math.min(1, MAX / Math.max(w0, qh)), W = Math.round(w0 * s), H = Math.round(qh * s);
-      let r = full && !spread && s === 1 ? p : { d: warp(p.d, p.w, p.h, quad, a, b, W, H), w: W, h: H };
+      const sh = sheet(q, cover ? null : curve, a, b, qw, qh), s = Math.min(1, MAX / Math.max(sh.width, qh)), W = Math.round(sh.width * s), H = Math.round(qh * s);
+      let r = full && !spread && s === 1 ? p : { d: remap(p.d, p.w, p.h, W, H, sh.at), w: W, h: H };
+      if (!full) {
+        const t = strips(r.d, r.w, r.h, cover ? 0.014 : 0.03);
+        if (t.some((v) => v)) { const w = r.w - t[0] - t[2], h = r.h - t[1] - t[3], d = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) d.set(r.d.subarray(((y + t[1]) * r.w + t[0]) * 4, ((y + t[1]) * r.w + t[0] + w) * 4), y * w * 4); r = { d, w, h }; }
+      }
       if (turn) r = await straighten(r, turn, 0);
-      const k = 320 / Math.max(r.w, r.h), th = new OffscreenCanvas(Math.max(1, Math.round(r.w * k)), Math.max(1, Math.round(r.h * k))), bmp = await createImageBitmap(new ImageData(r.d, r.w, r.h));
-      const c = th.getContext('2d'); c.imageSmoothingQuality = 'high'; c.drawImage(bmp, 0, 0, th.width, th.height); bmp.close();
-      out.push({ blob: await encode(r.d, r.w, r.h), thumb: await th.convertToBlob({ type: 'image/jpeg', quality: 0.8 }), w: r.w, h: r.h });
+      out.push({ blob: await encode(r.d, r.w, r.h, 'image/jpeg', 0.92), thumb: await small(r), w: r.w, h: r.h });
     }
     return out;
   },
@@ -98,12 +115,20 @@ const api = {
     const note = (stage, p) => post({ id, progress: { stage, p } });
     const ind = await load(opts, (f) => note('download', f));
     let p = await pixels(blob);
-    const g0 = fromRGBA(p.d, p.w, p.h);
     note('turn', 0);
-    const { quarter, skew } = await ind.findTurn(g0, !opts.cover);
-    const turned = quarter || skew;
-    p = await straighten(p, quarter, skew);
-    const flat = (!opts.cover && flatten(p.d, p.w, p.h)) || p.d, g = fromRGBA(flat, p.w, p.h);
+    // A luz é igualada antes de medir a inclinação: sombras e bordas escuras enganavam a medida.
+    let flat = opts.cover ? null : flatten(p.d, p.w, p.h);
+    if (flat) p = { d: flat, w: p.w, h: p.h };
+    const { quarter, skew } = await ind.findTurn(fromRGBA(p.d, p.w, p.h), !opts.cover, opts.cropped ? (opts.cover ? 0 : 8) : opts.cover ? 4 : 15);
+    let turned = !!(quarter || skew);
+    p = await straighten(p, quarter, skew, !!flat);
+    if (!opts.cover) {
+      const f = lineField(fromRGBA(p.d, p.w, p.h));
+      if (f) { const { w, h, d } = p; p = { d: remap(d, w, h, w, h, (x, y) => [x * w, (y + f.D(x, y)) * h]), w, h }; turned = true; }
+      if (flat && (opts.cropped || turned)) { cleanEdges(p.d, p.w, p.h); turned = true; }
+    }
+    flat = p.d;
+    const g = fromRGBA(flat, p.w, p.h);
     const { blocks, unread } = await ind.read(g, note);
     let n = 0;
     // A caixa da fórmula cresce enquanto houver tinta na borda (raízes, barras e somatórios passam do limite lido).
@@ -142,7 +167,7 @@ const api = {
       recheck.push({ id: l.id, blob: await c.convertToBlob({ type: 'image/png' }) });
     }
     state = { id, p, flat, g };
-    return { w: p.w, h: p.h, blocks: bl, lines, recheck, image: turned ? await encode(p.d, p.w, p.h) : null };
+    return { w: p.w, h: p.h, blocks: bl, lines, recheck, image: turned ? await encode(p.d, p.w, p.h, 'image/jpeg', 0.9) : null };
   },
 
   // Depois da segunda leitura: medidas das linhas e figuras.
