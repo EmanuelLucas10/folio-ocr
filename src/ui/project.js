@@ -1,4 +1,4 @@
-import { html, useData, useQueue, useState, Icon, Img, go, pick, Dialog, save } from './kit.js';
+import { html, useData, useQueue, useState, Icon, Img, go, pick, Dialog, save, ask } from './kit.js';
 import * as db from '../lib/store.js';
 import { addFiles, start, pause } from '../lib/ocr.js';
 import { doubtful } from '../lib/render.js';
@@ -20,7 +20,7 @@ export function Project({ id }) {
     if (v === 'cover') { for (const p of pages) if (p.cover) await db.savePage({ ...p, cover: false, state: p.state === 'done' ? 'queue' : p.state }); await db.savePage({ ...pg, cover: true, pos: pages[0].pos - 1, state: pg.state === 'crop' ? 'crop' : 'queue' }); }
     if (v === 'again') await db.savePage({ ...pg, state: 'queue', result: null });
     if (v === 'crop') await db.savePage({ ...pg, state: 'crop', src: pg.src || pg.blob, crop: { quad: [[0, 0], [1, 0], [1, 1], [0, 1]], spread: false, gutter: 0.5, turn: 0 } }).then(() => go(`/p/${id}/recorte`));
-    if (v === 'del' && confirm('Excluir esta página?')) await db.dropPage(pg.id);
+    if (v === 'del' && (await ask('Excluir esta página?', 'Não dá para desfazer.'))) await db.dropPage(pg.id);
   };
   const avg = q.secs.length ? q.secs.reduce((a, b) => a + b, 0) / q.secs.length : 0;
   return html`<header class="bar"><a class="b t" href="#/" aria-label="Voltar à biblioteca"><${Icon} n="back"/><span class="hm">Biblioteca</span></a><span class="sp"/>
@@ -45,8 +45,8 @@ function Settings({ pr, set, close }) {
   return html`<${Dialog} title="Ajustes" close=${close}>
     <label class="f"><span>Largura da página, em centímetros</span><input type="number" min="4" max="60" step="0.5" value=${pr.width} onChange=${(e) => { const v = +e.target.value; if (v >= 4 && v <= 60) set({ width: v }); }}/></label>
     <p class="mut">Meça o livro com uma régua para o PDF sair no tamanho real. PDFs importados mantêm o tamanho deles.</p>
-    <label class="op"><input type="checkbox" checked=${pr.math} onChange=${(e) => set({ math: e.target.checked })}/><span><b>Ler fórmulas matemáticas</b><small>Baixa mais 33 MB na primeira vez e deixa a leitura mais lenta. Vale para as próximas leituras.</small></span></label>
-    <div class="end" style="justify-content:space-between"><button class="b bad" onClick=${async () => { if (confirm(`Excluir “${pr.title || 'Sem título'}” e todas as páginas? Não dá para desfazer.`)) { await db.dropProject(pr.id); go('/'); } }}>Excluir livro</button>
+    <label class="op"><input type="checkbox" checked=${pr.math} onChange=${(e) => set({ math: e.target.checked })}/><span><b>Ler fórmulas matemáticas</b><small>Deixa a leitura mais lenta. Vale para as próximas leituras.</small></span></label>
+    <div class="end" style="justify-content:space-between"><button class="b bad" onClick=${async () => { if (await ask(`Excluir “${pr.title || 'Sem título'}”?`, 'Todas as páginas deste livro serão apagadas. Não dá para desfazer.')) { await db.dropProject(pr.id); go('/'); } }}>Excluir livro</button>
     <button class="b" disabled=${busy} onClick=${async () => { setBusy(true); try { save(await db.backup(pr.id), `${pr.title || 'livro'}.folio.zip`); } finally { setBusy(false); } }}>${busy ? 'Salvando…' : 'Salvar cópia'}</button><button class="b p" onClick=${(e) => e.target.closest('dialog').close()}>Pronto</button></div></>`;
 }
 

@@ -39,6 +39,13 @@ const cv = document.createElement('canvas');
 cv.width = 400; cv.height = 40;
 const c2 = cv.getContext('2d', { willReadFrequently: true });
 // Semelhança entre a palavra na foto e a mesma palavra em uma fonte, na resolução da foto.
+// Foto borrada engorda as letras. A letra desenhada recebe o mesmo borrão antes da comparação.
+let soft = 0;
+const tmp = new Float32Array(400 * 40), ink = new Float32Array(400 * 40);
+function blur(w, H, R) {
+  for (let y = 0; y < H; y++) { let s = 0; for (let x = -R; x < w; x++) { if (x + R < w) s += ink[y * w + x + R]; if (x - R - 1 >= 0) s -= ink[y * w + x - R - 1]; if (x >= 0) tmp[y * w + x] = s / (2 * R + 1); } }
+  for (let x = 0; x < w; x++) { let s = 0; for (let y = -R; y < H; y++) { if (y + R < H) s += tmp[(y + R) * w + x]; if (y - R - 1 >= 0) s -= tmp[(y - R - 1) * w + x]; if (y >= 0) ink[y * w + x] = s / (2 * R + 1); } }
+}
 function score(map, x0, x1, text, m0, f, b, i) {
   const H = map.h, w = Math.min(400, x1 - x0), m = metrics(text, f, b, i), S = H / (m0.a + m0.d), nat = (m.r - m.l) * S;
   if (w < 6 || nat < 4) return null;
@@ -46,9 +53,11 @@ function score(map, x0, x1, text, m0, f, b, i) {
   c2.setTransform(1, 0, 0, 1, 0, 0); c2.clearRect(0, 0, 400, 40);
   c2.setTransform(k, 0, 0, 1, 0, 0); c2.font = fontCss(S, f, b, i); c2.fillText(text, -m.l * S, m0.a * S);
   const d = c2.getImageData(0, 0, w, H).data;
+  for (let k = 0, n = w * H; k < n; k++) ink[k] = d[k * 4 + 3];
+  if (soft) { blur(w, H, soft); blur(w, H, soft); }
   let sa = 0, sb = 0, aa = 0, bb = 0, ab = 0;
   const n = w * H;
-  for (let y = 0; y < H; y++) for (let x = 0; x < w; x++) { const p = map.map[y * map.w + x0 + x], q = d[(y * w + x) * 4 + 3]; sa += p; sb += q; aa += p * p; bb += q * q; ab += p * q; }
+  for (let y = 0; y < H; y++) for (let x = 0; x < w; x++) { const p = map.map[y * map.w + x0 + x], q = ink[y * w + x]; sa += p; sb += q; aa += p * p; bb += q * q; ab += p * q; }
   const ncc = (ab - (sa * sb) / n) / Math.sqrt(Math.max(1, (aa - (sa * sa) / n) * (bb - (sb * sb) / n)));
   return ncc - 0.35 * Math.abs(Math.log(k)) - 0.12 * Math.abs(Math.log((sa + 1) / (sb + 1)));
 }
@@ -76,6 +85,11 @@ export function styleLines(lines, blocks, maps) {
   };
   const of = (b) => b.lines.map((id) => byId.get(id)).filter(Boolean), long = (a) => a.slice().sort((x, y) => y.text.length - x.text.length);
   const plain = blocks.filter((b) => !['Section-Header', 'Table', 'Equation'].includes(b.label)).flatMap(of);
+  // Borrão da foto: o que mais aproxima as letras desenhadas das fotografadas.
+  const probe = long(plain).slice(0, 6).flatMap((l) => wordsIn(l, 3).map((o) => [l, o]));
+  let top = -9, R = 0;
+  for (soft = 0; soft < 5; soft++) { let v = 0; for (const [l, o] of probe) v += Math.max(...['tinos', 'eb-garamond', 'arimo'].map((f) => score(o.m, o.x0, o.x1, o.w.t, metrics(l.text, f, 0, 0), f, 0, 0) ?? -1)); if (v > top + 0.004 * probe.length) { top = v; R = soft; } }
+  soft = R;
   const main = best(long(plain).slice(0, 10), 4) || best(long(lines).slice(0, 8), 4) || { f: 'tinos', b: 0, i: 0 };
   // Quanto cada palavra ganha ao ser comparada com o negrito e com o itálico da mesma fonte.
   const gain = new Map();
@@ -87,27 +101,42 @@ export function styleLines(lines, blocks, maps) {
       gain.set(l, wordsIn(l, 99).map((o) => { const v = (B, I) => score(o.m, o.x0, o.x1, o.w.t, metrics(l.text, fam, B, I), fam, B, I) ?? -1, z = v(0, 0); return { w: o.w, b: v(1, 0) - z, i: v(0, 1) - z }; }));
     }
   }
-  // A nitidez da foto desloca todos os ganhos por igual; o corpo do texto serve de referência.
-  const ref = plain.length > 5 ? plain.flatMap((l) => gain.get(l) || []) : [], mb = main.b ? 0 : Math.min(0, med(ref.map((g) => g.b)) + 0.09), mi = main.i ? 0 : Math.min(0, med(ref.map((g) => g.i)) + 0.12);
-  for (const [l, gs] of gain) {
-    if (!gs.length) { l.bold = !!main.b; l.italic = !!main.i; continue; }
-    const mean = (k) => gs.reduce((s, g) => s + g[k], 0) / gs.length;
-    if (globalThis.FOLIO_LOG) console.debug('peso', l.text, (mean('b') - mb).toFixed(3));
-    l.bold = mean('b') - mb > (gs.reduce((s, g) => s + g.w.t.length, 0) < 8 ? 0.15 : 0.12); // linha curta mede com menos precisão l.italic = mean('i') - mi > 0.15;
-    for (const g of gs) {
-      if (gs.length < 2 || g.w.t.length < 4) continue;
-      const short = g.w.t.replace(/\P{L}/gu, '').length < 6 ? 0.05 : 0;
-      if (l.bold ? g.b - mb < -0.05 : g.b - mb > 0.17 + short) g.w.b = !l.bold;
-      if (l.italic ? g.i - mi < -0.05 : g.i - mi > 0.15 + short) g.w.i = !l.italic;
+  // O corpo do texto é a referência de peso; o quanto as medidas oscilam nele define a exigência.
+  const ref = plain.length > 5 ? plain.flatMap((l) => (gain.get(l) || []).filter((g) => g.w.t.length > 3)) : [], stat = (k, lo) => { if (ref.length < 12) return [Math.min(0, lo), 0]; const m = med(ref.map((g) => g[k])); return [m, 1.48 * med(ref.map((g) => Math.abs(g[k] - m)))]; };
+  const [mb, sb] = stat('b', -0.05), [mi, si] = stat('i', -0.12), tb = Math.max(0.17, 3 * sb), ti = Math.max(0.27, 3.2 * si), n = (o) => o.reduce((s, w) => s + w.t.length, 0);
+  const avg = (gs, k) => gs.reduce((s, g) => s + g[k] * g.w.t.length, 0) / Math.max(1, n(gs.map((g) => g.w)));
+  if (globalThis.FOLIO_LOG) console.debug('familia', main.f, main.b, main.i, 'borrao', soft, JSON.stringify(main.by), [mb, sb, mi, si].map((v) => v.toFixed(3)).join(' '));
+  // Títulos de mesmo tamanho na página têm o mesmo peso.
+  const heads = blocks.filter((b) => b.label === 'Section-Header').map((b) => { const ls = of(b).filter((l) => gain.has(l)); return { b, h: med(ls.map((l) => l.box[3] - l.box[1])), g: ls.flatMap((l) => gain.get(l)) }; });
+  for (const b of blocks) {
+    const ls = of(b).filter((l) => gain.has(l)), all = ls.flatMap((l) => gain.get(l)), head = b.label === 'Section-Header';
+    // Título: o bloco inteiro tem um peso só. Tabela: o cabeçalho é comparado com o corpo.
+    if (head) { const me = heads.find((q) => q.b === b), kin = heads.filter((q) => Math.abs(q.h / me.h - 1) < 0.18).flatMap((q) => q.g), v = kin.length && avg(kin, 'b') > 0.5 * Math.max(0, mb) + 0.03, t = all.length && avg(all, 'i') > mi + ti; for (const l of ls) { l.bold = v; l.italic = t; } continue; }
+    if (b.table) {
+      const Y = b.table.ys?.[b.table.head], top = ls.filter((l) => Y && (l.box[1] + l.box[3]) / 2 < Y - 0.2 * (l.box[3] - l.box[1])), rest = ls.filter((l) => !top.includes(l)), v = (o) => avg(o.flatMap((l) => gain.get(l)), 'b');
+      const bold = top.length && rest.length && v(top) - v(rest) > 0.07;
+      for (const l of ls) { l.bold = bold && top.includes(l); l.italic = false; } continue;
+    }
+    for (const l of ls) {
+      const gs = gain.get(l), few = n(gs.map((g) => g.w)) < 8 ? 0.05 : 0;
+      if (globalThis.FOLIO_LOG) console.debug('peso', gs.map((g) => `${g.w.t}:${(g.b - mb).toFixed(2)}/${(g.i - mi).toFixed(2)}`).join(' '));
+      l.bold = !!gs.length && avg(gs, 'b') - mb > Math.max(0.15, 1.8 * sb) + few;
+      l.italic = !!gs.length && avg(gs, 'i') - mi > Math.max(0.24, 1.8 * si) + few;
+      for (const g of gs) {
+        if (gs.length < 2 || g.w.t.length < 4) continue;
+        const short = g.w.t.replace(/\P{L}/gu, '').length < 6 ? 0.04 : 0;
+        if (l.bold ? g.b - mb < 0.4 * tb : g.b - mb > tb + short) g.w.b = !l.bold;
+        if (l.italic ? g.i - mi < 0.4 * ti : g.i - mi > ti + short) g.w.i = !l.italic;
+      }
     }
   }
   // Quando a maior parte da linha tem o estilo, a linha inteira tem.
   for (const [l] of gain) for (const [p, q] of [['bold', 'b'], ['italic', 'i']]) {
-    const n = (o) => o.reduce((s, w) => s + w.t.length, 0);
     if (!l[p] && n(l.words.filter((w) => w[q])) > 0.6 * n(l.words)) { l[p] = true; l.words.forEach((w) => delete w[q]); }
   }
   for (const l of lines) l.fam ||= main.f;
   sizeLines(lines, blocks);
+  return { main: main.f, by: main.by || {} };
 }
 
 export function sizeLines(lines, blocks) {

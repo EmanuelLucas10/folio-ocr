@@ -1,12 +1,12 @@
 // Trabalhador: prepara fotos e lê páginas sem travar a interface. Nada sai do aparelho.
 import * as ort from 'onnxruntime-web/wasm';
-import { Indra, wordsOf } from './indra.js';
+import { Indra, wordsOf, estimateSkew } from './indra.js';
 import { MathReader } from './math.js';
 import { TableReader } from './table.js';
 import { fromRGBA, rot90 } from './img.js';
-import { quadSize, flatten, cleanEdges, strips, measureLine, findGraphics, cutGraphic } from './page.js';
+import { quadSize, flatten, cleanEdges, strips, measureLine, inkColor, findGraphics, cutGraphic } from './page.js';
 import { findPage, curveFor } from './find.js';
-import { sheet, remap, lineField } from './curve.js';
+import { sheet, remap, dewarp } from './curve.js';
 
 const HF = 'https://huggingface.co/datalab-to/indra-ocr/resolve/v1.2.0/';
 const MAX = 2600;
@@ -93,6 +93,9 @@ const api = {
     return fast ? { ...r, focus: focus(p.d, p.w, p.h) } : r;
   },
 
+  // Curva do topo e da base para cantos escolhidos à mão.
+  async curve({ blob, quad }) { const p = await pixels(blob, 1600); return curveFor(p.d, p.w, p.h, quad); },
+
   async cut({ blob, quad, spread, gutter, turn = 0, curve, cover }) {
     const p = await pixels(blob), [qw, qh] = quadSize(quad, p.w, p.h), full = quad.every(([x, y]) => (x === 0 || x === 1) && (y === 0 || y === 1)), q = quad.map(([x, y]) => [x * p.w, y * p.h]);
     if (!curve && !cover && !full) curve = curveFor(p.d, p.w, p.h, quad);
@@ -118,13 +121,22 @@ const api = {
     note('turn', 0);
     // A luz é igualada antes de medir a inclinação: sombras e bordas escuras enganavam a medida.
     let flat = opts.cover ? null : flatten(p.d, p.w, p.h);
+    if (opts.cover) { // capa de fundo claro e liso é refeita como as outras páginas; capa ilustrada fica como imagem
+      const d = flatten(p.d.slice(), p.w, p.h), c = [0, 0, 0]; let n = 0, all = 0;
+      for (let i = 0; d && i < d.length; i += 28) { all++; if (Math.min(d[i], d[i + 1], d[i + 2]) > 247) { n++; for (let k = 0; k < 3; k++) c[k] += p.d[i + k]; } }
+      const m = c.map((v) => v / Math.max(1, n));
+      if (d && n > 0.55 * all && Math.max(...m) > 95 && Math.max(...m) - Math.min(...m) < 42) flat = d;
+    }
+    const plain = !!flat;
     if (flat) p = { d: flat, w: p.w, h: p.h };
-    const { quarter, skew } = await ind.findTurn(fromRGBA(p.d, p.w, p.h), !opts.cover, opts.cropped ? (opts.cover ? 0 : 8) : opts.cover ? 4 : 15);
+    const { quarter, skew } = await ind.findTurn(fromRGBA(p.d, p.w, p.h), !opts.cover, opts.cropped ? 0 : opts.cover ? 4 : 15);
     let turned = !!(quarter || skew);
     p = await straighten(p, quarter, skew, !!flat);
     if (!opts.cover) {
-      const f = lineField(fromRGBA(p.d, p.w, p.h));
-      if (f) { const { w, h, d } = p; p = { d: remap(d, w, h, w, h, (x, y) => [x * w, (y + f.D(x, y)) * h]), w, h }; turned = true; }
+      const f = dewarp(p);
+      // No recorte, as laterais já estão em pé: só as linhas são endireitadas. Sem linhas para medir, vale a inclinação.
+      if (!f && opts.cropped) { const a = estimateSkew(fromRGBA(p.d, p.w, p.h), 5); if (Math.abs(a) >= 0.3) { p = await straighten(p, 0, a, !!flat); turned = true; } }
+      if (f) { p = { d: f.d, w: f.w, h: f.h }; turned = true; }
       if (flat && (opts.cropped || turned)) { cleanEdges(p.d, p.w, p.h); turned = true; }
     }
     flat = p.d;
@@ -157,6 +169,13 @@ const api = {
     };
     const bl = blocks.map((b, i) => ({ label: b.label, table: b.table || undefined, lines: b.lines.map((l) => add(l, i).id) }));
     for (const l of unread) add(l, -1);
+    // Letreiro de capa desenhado à mão confunde a leitura (letras soltas e sobrepostas): fica como desenho.
+    if (opts.cover) {
+      const near = (a, b) => { const m = 0.12 * Math.min(a[3] - a[1], b[3] - b[1]), w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]), h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]); return w > -m && h > -m ? Math.max(0, w) * Math.max(0, h) / Math.min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])) : -1; };
+      const art = new Set(lines.filter((l) => lines.some((q) => q !== l && near(l.box, q.box) > 0.12)));
+      for (let more = art.size > 0; more;) { more = false; for (const l of lines) if (!art.has(l) && [...art].some((q) => near(l.box, q.box) >= 0 && Math.abs(Math.log((l.box[3] - l.box[1]) / (q.box[3] - q.box[1]))) < 0.9)) { art.add(l); more = true; } }
+      for (const l of art) lines.splice(lines.indexOf(l), 1);
+    }
     for (const l of lines) if (l.math) l.box = grow(l.box, lines);
     for (const l of lines) if (!l.math && (l.conf < 0.93 || l.words.some((w) => w.c < 0.55))) {
       const h = l.box[3] - l.box[1], x0 = Math.max(0, Math.floor(l.box[0] - 0.3 * h)), x1 = Math.min(p.w, Math.ceil(l.box[2] + 0.3 * h)), y0 = Math.max(0, Math.floor(l.box[1] - 0.2 * h)), y1 = Math.min(p.h, Math.ceil(l.box[3] + 0.2 * h));
@@ -167,17 +186,18 @@ const api = {
       recheck.push({ id: l.id, blob: await c.convertToBlob({ type: 'image/png' }) });
     }
     state = { id, p, flat, g };
-    return { w: p.w, h: p.h, blocks: bl, lines, recheck, image: turned ? await encode(p.d, p.w, p.h, 'image/jpeg', 0.9) : null };
+    return { plain, w: p.w, h: p.h, blocks: bl, lines, recheck, image: turned ? await encode(p.d, p.w, p.h, 'image/jpeg', 0.9) : null };
   },
 
   // Depois da segunda leitura: medidas das linhas e figuras.
   async finish({ lines, opts }) {
     const { p, flat, g } = state, maps = [];
     for (const l of lines) { const m = measureLine(flat, g, l); if (m) maps.push({ id: l.id, ...m }); }
-    const { graphics, erase } = findGraphics(flat, p.w, p.h, lines);
+    inkColor(lines);
+    const { graphics, erase } = findGraphics(flat, p.w, p.h, lines, g);
     const out = [];
-    for (const gr of graphics) { const c = cutGraphic(opts.cover ? p.d : flat, p.w, gr, erase); out.push({ box: gr.box, photo: gr.photo, blob: await encode(c.d, c.w, c.h, gr.photo ? 'image/jpeg' : 'image/png') }); }
-    for (const l of lines) if (l.math) { const h = l.box[3] - l.box[1], q = { photo: false, box: [l.box[0] - h * 0.12, l.box[1] - h * 0.12, l.box[2] + h * 0.12, l.box[3] + h * 0.12].map((v, i) => Math.round(Math.max(0, Math.min(i % 2 ? p.h : p.w, v)))) }, c = cutGraphic(flat, p.w, q, []); l.crop = { box: q.box, blob: await encode(c.d, c.w, c.h, 'image/png') }; }
+    for (const gr of graphics) { if (gr.shapes) { out.push(gr); continue; } const c = cutGraphic(opts.cover ? p.d : flat, p.w, gr, erase); out.push({ box: gr.box, photo: gr.photo, blob: await encode(c.d, c.w, c.h, gr.photo ? 'image/jpeg' : 'image/png') }); }
+    for (const l of lines) if (l.math) { const h = l.box[3] - l.box[1], q = { photo: false, box: [l.box[0] - h * 0.12, l.box[1] - h * 0.12, l.box[2] + h * 0.12, l.box[3] + h * 0.12].map((v, i) => Math.round(Math.max(0, Math.min(i % 2 ? p.h : p.w, v)))) }, c = cutGraphic(flat, p.w, q, []); for (let i = 0; i < c.d.length; i += 4) if (Math.max(c.d[i], c.d[i + 1], c.d[i + 2]) - Math.min(c.d[i], c.d[i + 1], c.d[i + 2]) < 60) { const v = (c.d[i] + c.d[i + 1] + c.d[i + 2]) / 3; if (c.d[i + 3]) c.d[i + 3] = v > 238 ? 0 : Math.min(255, ((255 - v) / 215) * 255); c.d[i] = c.d[i + 1] = c.d[i + 2] = 26; } l.crop = { box: q.box, blob: await encode(c.d, c.w, c.h, 'image/png') }; }
     state = null;
     return { lines, graphics: out, maps };
   },

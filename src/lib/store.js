@@ -31,7 +31,7 @@ export async function dropProject(id) {
   await run('projects', 'readwrite', (s) => s.delete(id));
   ping();
 }
-export const newProject = (o) => saveProject({ id: uid(), title: '', author: '', kind: 'livro', created: Date.now(), width: 14, math: false, view: 'recriada', ...o });
+export const newProject = (o) => saveProject({ id: uid(), title: '', author: '', kind: 'livro', created: Date.now(), width: 14, math: true, view: 'recriada', ...o });
 
 // Cópia de segurança: um ZIP com os dados e as imagens de um projeto.
 export async function backup(id) {

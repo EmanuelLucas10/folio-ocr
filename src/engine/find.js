@@ -309,8 +309,15 @@ export function fold(im, q, at, reach) {
   return at + reach * ((2 * best) / (N - 1) - 1);
 }
 
+// Texto em pé forma faixas horizontais; em página deitada as faixas são verticais, e ela não é um livro aberto.
+function upright(px, w, h) {
+  const k = Math.max(1, Math.max(w, h) / 900), W = Math.floor(w / k), H = Math.floor(h / k), at = (x, y) => px[(Math.floor(y * k) * w + Math.floor(x * k)) * 4 + 1];
+  const wave = (n, m, f) => { let e = 0; for (let b = 0; b < 6; b++) { let p = null, q = null; for (let i = (n * 0.08) | 0; i < n * 0.92; i++) { let s = 0, c = 0; for (let j = Math.floor((m * (b + 1)) / 8); j < (m * (b + 2)) / 8; j++) { s += f(i, j); c++; } s /= c; if (q !== null) e += (2 * p - s - q) ** 2; q = p; p = s; } } return e / n; };
+  return wave(H, W, (y, x) => at(x, y)) > 0.8 * wave(W, H, (x, y) => at(x, y));
+}
+
 export function findPage(px, w, h, { cover = false, fast = false, pages = 0 } = {}) {
-  const im = blur(shrinkLab(px, w, h, 360)), E = edges(im), c = candidates(im, E, 13, cover ? P.cover : P.big, cover, cover || pages === 2 ? P.whole : P.frame), none = { quad: FULL, found: false, spread: pages ? pages === 2 : w / h > 1.25 && !cover, gutter: 0.5 };
+  const im = blur(shrinkLab(px, w, h, 360)), E = edges(im), c = candidates(im, E, 13, cover ? P.cover : P.big, cover, cover || pages === 2 ? P.whole : P.frame), none = { quad: FULL, found: false, spread: pages ? pages === 2 : w / h > 1.25 && !cover && upright(px, w, h), gutter: 0.5 };
   if (!c.length || c[0].v < 0.36 || c[0].frames > 3) return none;
   // Se os outros três lados continuam sendo borda além de um lado, a folha segue: era texto ou figura.
   // O trecho acrescentado precisa ter o tom do papel vizinho.
@@ -397,7 +404,7 @@ export function findPage(px, w, h, { cover = false, fast = false, pages = 0 } = 
   const big = blur(shrinkLab(px, w, h, 1000)), k = big.w / im.w, r = refine(big, q.map((p) => p.map((v) => v * k)), sides, !cover);
   const Q = r.q.map(([x, y]) => [clamp(x, 0, big.w), clamp(y, 0, big.h)]); // o que saiu da foto não entra no recorte
   const ratio = wh(Q); let gutter = 0.5;
-  if (!pages && !spread && !cover && ratio[0] / ratio[1] > 1.12) spread = true;
+  if (!pages && !spread && !cover && ratio[0] / ratio[1] > 1.12 && upright(px, w, h)) spread = true;
   if (spread) {
     // Posição da dobra ao longo do topo e da base, na foto.
     gutter = fold(big, Q, gut ? crease(Q, [gut.l[0], gut.l[1], gut.l[2] * k]) : 0.5, gut ? 0.06 : 0.14);

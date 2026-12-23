@@ -1,4 +1,5 @@
 // Medidas do recorte, luz do papel, bordas fora de tom e figuras.
+import { lineArt } from './vector.js';
 import { fromRGBA, resize, components, dilate, median } from './img.js';
 
 /* ---------- medidas do recorte ---------- */
@@ -68,55 +69,66 @@ export function flatten(px, w, h) {
   return paperWhite(out, w, h);
 }
 
-// Sombras que sobraram: o tom do papel é seguido de célula em célula enquanto muda aos poucos. Figuras mudam de uma vez e ficam como estão.
+// Sombras que sobraram: a partir do papel branco, o tom é seguido ponto a ponto enquanto muda aos poucos.
+// Borda de figura é um degrau: o caminho para ali, e a figura fica como está.
 function paperWhite(px, w, h) {
-  const nx = 72, ny = Math.max(16, Math.round((72 * h) / w)), N = nx * ny, C = new Float32Array(N * 3), L = new Float32Array(N);
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const v = [];
-    for (let y = ((j * h) / ny) | 0; y < (((j + 1) * h) / ny) | 0; y += 2) for (let x = ((i * w) / nx) | 0; x < (((i + 1) * w) / nx) | 0; x += 2) { const p = (y * w + x) * 4; v.push([px[p] + px[p + 1] + px[p + 2], p]); }
-    v.sort((a, b) => a[0] - b[0]);
-    const a = (v.length * 0.8) | 0, b = Math.max(a + 1, (v.length * 0.92) | 0), k = j * nx + i;
-    for (let t = a; t < b; t++) for (let c = 0; c < 3; c++) C[k * 3 + c] += px[v[t][1] + c] / (b - a);
-    L[k] = (C[k * 3] + C[k * 3 + 1] + C[k * 3 + 2]) / 3;
+  const f = Math.max(1, w / 360), W = Math.max(8, Math.floor(w / f)), H = Math.max(8, Math.floor(h / f)), N = W * H, A = new Float32Array(N), C = new Float32Array(N * 3), st = Math.max(1, Math.floor(f / 3));
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let a = 0, b = 0, c = 0, m = 0; // média dos três pontos mais claros do bloco
+    for (let j = (y * f) | 0; j < (y + 1) * f && j < h; j += st) for (let i = (x * f) | 0; i < (x + 1) * f && i < w; i += st) { const p = (j * w + i) * 4, v = (px[p] + px[p + 1] + px[p + 2]) / 3; if (v > a) { c = b; b = a; a = v; m = p; } else if (v > b) { c = b; b = v; } else if (v > c) c = v; }
+    A[y * W + x] = (a + b + c) / 3; for (let k = 0; k < 3; k++) C[(y * W + x) * 3 + k] = px[m + k] / Math.max(1, a);
   }
-  const ok = new Uint8Array(N), st = [];
-  for (let k = 0; k < N; k++) if (L[k] > 240 && Math.max(C[k * 3], C[k * 3 + 1], C[k * 3 + 2]) - Math.min(C[k * 3], C[k * 3 + 1], C[k * 3 + 2]) < 12) { ok[k] = 1; st.push(k); }
-  if (st.length < 0.15 * N) return px;
-  while (st.length) {
-    const k = st.pop(), x = k % nx, y = (k / nx) | 0;
+  // Máximo local apaga as letras; a média tira o grão da foto.
+  const pass = (I, r, dx, max) => { const o = new Float32Array(N); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let v = 0, n = 0; for (let k = -r; k <= r; k++) { const X = x + (dx ? k : 0), Y = y + (dx ? 0 : k); if (X < 0 || Y < 0 || X >= W || Y >= H) continue; const z = I[Y * W + X]; n++; v = max ? Math.max(v, z) : v + z; } o[y * W + x] = max ? v : v / n; } return o; };
+  const D = pass(pass(pass(pass(A, 2, 1, 1), 2, 0, 1), 1, 1, 0), 1, 0, 0), ok = new Uint8Array(N), q = [];
+  const at = (x, y) => D[Math.max(0, Math.min(H - 1, y)) * W + Math.max(0, Math.min(W - 1, x))], wall = (x, y) => Math.max(Math.abs(at(x + 3, y) - at(x - 3, y)), Math.abs(at(x, y + 3) - at(x, y - 3))) > 0.07 * at(x, y);
+  for (let k = 0; k < N; k++) if (D[k] > 243) { ok[k] = 1; q.push(k); }
+  if (q.length < 0.15 * N) return px;
+  while (q.length) {
+    const k = q.pop(), x = k % W, y = (k / W) | 0;
     for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const X = x + a, Y = y + b, q = Y * nx + X;
-      if (X < 0 || Y < 0 || X >= nx || Y >= ny || ok[q] || L[q] < 105) continue;
-      const bx = x - a, by = y - b, back = bx >= 0 && by >= 0 && bx < nx && by < ny && ok[by * nx + bx] ? by * nx + bx : k;
-      if (Math.abs(L[q] / L[back] - 1) > 0.095) continue; // degrau de uma célula para outra: começo de figura
-      const e = L[q] / L[k]; let d = 0;
-      for (let c = 0; c < 3; c++) d = Math.max(d, Math.abs(C[q * 3 + c] / C[k * 3 + c] / e - 1));
-      if (Math.abs(e - 1) < 0.065 && d < 0.022) { ok[q] = 1; st.push(q); }
+      const X = x + a, Y = y + b, t = Y * W + X;
+      if (X < 0 || Y < 0 || X >= W || Y >= H || ok[t] || D[t] < 100 || wall(X, Y)) continue;
+      const bx = X - 4 * a, by = Y - 4 * b, z = bx >= 0 && by >= 0 && bx < W && by < H ? by * W + bx : k;
+      if (Math.abs(D[t] / D[k] - 1) < 0.024 && (!ok[z] || Math.abs(D[t] / D[z] - 1) < 0.062)) { ok[t] = 1; q.push(t); }
     }
   }
-  // Ganho por célula; onde há figura ou letra grande, vem das vizinhas.
-  const G = new Float32Array(N * 3), W = new Float32Array(N);
-  for (let k = 0; k < N; k++) if (ok[k]) { W[k] = 1; for (let c = 0; c < 3; c++) G[k * 3 + c] = 252 / C[k * 3 + c]; }
-  for (let it = 0; it < 90; it++) {
-    let left = 0;
-    for (let k = 0; k < N; k++) if (!ok[k]) {
-      const x = k % nx, y = (k / nx) | 0; let n = 0; const s = [0, 0, 0];
-      for (const q of [x ? k - 1 : -1, x < nx - 1 ? k + 1 : -1, y ? k - nx : -1, y < ny - 1 ? k + nx : -1]) if (q >= 0 && W[q]) { n++; for (let c = 0; c < 3; c++) s[c] += G[q * 3 + c]; }
-      if (n) { W[k] = 1; for (let c = 0; c < 3; c++) G[k * 3 + c] = s[c] / n; } else left++;
-    }
-    if (!left && it > 40) break;
+  // Ganho; onde há figura ou letra grande, vem do papel em volta, dos níveis mais grossos para os mais finos.
+  const fill = (val, use) => {
+  const lv = [{ W, H, g: val, n: use.slice() }];
+  while (Math.min(lv.at(-1).W, lv.at(-1).H) > 2) {
+    const a = lv.at(-1), b = { W: (a.W + 1) >> 1, H: (a.H + 1) >> 1 }; b.g = new Float32Array(b.W * b.H); b.n = new Float32Array(b.W * b.H);
+    for (let y = 0; y < a.H; y++) for (let x = 0; x < a.W; x++) { const k = y * a.W + x, t = (y >> 1) * b.W + (x >> 1); b.g[t] += a.g[k] * a.n[k]; b.n[t] += a.n[k]; }
+    for (let k = 0; k < b.g.length; k++) if (b.n[k]) { b.g[k] /= b.n[k]; b.n[k] = Math.min(1, b.n[k]); }
+    lv.push(b);
   }
+  const top = lv.at(-1); { let v = 0, n = 0; top.g.forEach((g, k) => { v += g * top.n[k]; n += top.n[k]; }); top.g.forEach((g, k) => { top.g[k] = g * top.n[k] + (v / n) * (1 - top.n[k]); }); }
+  for (let l = lv.length - 2; l >= 0; l--) {
+    const a = lv[l], b = lv[l + 1];
+    for (let y = 0; y < a.H; y++) for (let x = 0; x < a.W; x++) {
+      const k = y * a.W + x; if (a.n[k] >= 1) continue;
+      const u = Math.max(0, Math.min(b.W - 1.001, x / 2 - 0.25)), v = Math.max(0, Math.min(b.H - 1.001, y / 2 - 0.25)), i = u | 0, j = v | 0, e = u - i, d = v - j, t = j * b.W + i, r = i + 1 < b.W ? 1 : 0, m = j + 1 < b.H ? b.W : 0;
+      a.g[k] = a.g[k] * a.n[k] + (1 - a.n[k]) * ((b.g[t] * (1 - e) + b.g[t + r] * e) * (1 - d) + (b.g[t + m] * (1 - e) + b.g[t + m + r] * e) * d);
+    }
+  }
+  return pass(pass(lv[0].g, 2, 1, 0), 2, 0, 0);
+  };
+  const use = Float32Array.from(ok, (v, k) => (v && A[k] > 0.93 * D[k] ? 1 : 0)), G = [0, 1, 2].map((c) => fill(Float32Array.from(D, (v, k) => (use[k] ? 252 / (v * C[k * 3 + c]) : 0)), use));
   for (let y = 0; y < h; y++) {
-    const v = Math.max(0, Math.min(ny - 1.001, ((y + 0.5) / h) * ny - 0.5)), j = v | 0, fy = v - j;
+    const v = Math.max(0, Math.min(H - 1.001, (y + 0.5) / f - 0.5)), j = v | 0, d = v - j;
     for (let x = 0; x < w; x++) {
-      const u = Math.max(0, Math.min(nx - 1.001, ((x + 0.5) / w) * nx - 0.5)), i = u | 0, fx = u - i, k = (j * nx + i) * 3, d = nx * 3, p = (y * w + x) * 4;
-      for (let c = 0; c < 3; c++) {
-        const z = px[p + c] * ((G[k + c] * (1 - fx) + G[k + 3 + c] * fx) * (1 - fy) + (G[k + d + c] * (1 - fx) + G[k + d + 3 + c] * fx) * fy);
-        px[p + c] = z > 222 ? 222 + (z - 222) * 1.5 : z; // o papel fica branco e o verso transparecendo some
-      }
+      const u = Math.max(0, Math.min(W - 1.001, (x + 0.5) / f - 0.5)), i = u | 0, e = u - i, k = j * W + i, p = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) { const o = G[c], g = (o[k] * (1 - e) + o[k + 1] * e) * (1 - d) + (o[k + W] * (1 - e) + o[k + W + 1] * e) * d, z = px[p + c] * g; px[p + c] = z > 222 ? 222 + (z - 222) * 1.5 : z; } // o papel fica branco e o verso transparecendo some
     }
   }
   return px;
+}
+
+// Foto fraca deixa a tinta cinza: o preto da página é o tom da maioria das linhas.
+export function inkColor(lines) {
+  const v = lines.filter((l) => l.tone && !l.dark && l.tone[1] < 38).map((l) => l.tone[0]), m = v.length > 2 ? median(v) : 0;
+  if (m > 80 && m < 195) for (const l of lines) if (l.tone && !l.dark && l.tone[1] < 38 && l.tone[0] < Math.min(205, m + 40)) l.color = '#1a1a1a';
+  for (const l of lines) delete l.tone;
 }
 
 // Sombra da dobra: escurece rumo a uma lateral, em toda a altura. Devolve o ganho por coluna em 4 faixas.
@@ -206,7 +218,7 @@ export function measureLine(px, g, ln) {
   }
   const c = n ? col.map((v) => v / n) : [0, 0, 0], spread = Math.max(...c) - Math.min(...c);
   ln.color = !dark && Math.max(...c) < 128 && spread < 38 ? '#1a1a1a' : '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
-  ln.dark = dark;
+  ln.dark = dark; ln.tone = [Math.max(...c), spread];
   // Palavras: os n-1 vãos mais largos da linha separam n palavras.
   const nw = ln.words.length;
   if (nw > 1) {
@@ -234,7 +246,7 @@ export function measureLine(px, g, ln) {
 /* ---------- figuras, fios e ornamentos ---------- */
 
 // Tudo o que é tinta e não é texto lido: fotos (recorte opaco) e desenhos (fundo transparente).
-export function findGraphics(px, w, h, lines) {
+export function findGraphics(px, w, h, lines, g) {
   const s = Math.min(1, 1000 / Math.max(w, h)), W = Math.round(w * s), H = Math.round(h * s), ink = new Uint8Array(W * H);
   const f = 1 / s, step = Math.max(1, Math.floor(f / 2));
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -263,7 +275,7 @@ export function findGraphics(px, w, h, lines) {
     const t = tight[lab[i]] || (tight[lab[i]] = { x0: x, y0: y, x1: x + 1, y1: y + 1, n: 0 });
     t.n++; t.x0 = Math.min(t.x0, x); t.x1 = Math.max(t.x1, x + 1); t.y0 = Math.min(t.y0, y); t.y1 = Math.max(t.y1, y + 1);
   }
-  const out = [];
+  const out = [], vec = [];
   for (const t of tight) {
     if (!t) continue;
     const bw = t.x1 - t.x0, bh = t.y1 - t.y0;
@@ -274,13 +286,14 @@ export function findGraphics(px, w, h, lines) {
     let n = 0;
     for (let y = t.y0; y < t.y1; y++) for (let x = t.x0; x < t.x1; x++) n += ink[y * W + x];
     const photo = n / (bw * bh) > 0.34 && Math.min(bw, bh) > 2.2 * lh;
-    out.push({ photo, box: [t.x0, t.y0, t.x1, t.y1].map((v, i) => Math.round(Math.max(0, Math.min(i % 2 ? h : w, (v + (i < 2 ? -1 : 1)) * f)))) });
+    const box = [t.x0, t.y0, t.x1, t.y1].map((v, i) => Math.round(Math.max(0, Math.min(i % 2 ? h : w, (v + (i < 2 ? -1 : 1)) * f)))), v = lineArt(px, g, box, lh / s, erase);
+    if (v && (!photo || v.grid)) vec.push(v); else out.push({ photo, box });
   }
   const inside = (a, b) => (a.box[0] + a.box[2]) / 2 > b.box[0] && (a.box[0] + a.box[2]) / 2 < b.box[2] && (a.box[1] + a.box[3]) / 2 > b.box[1] && (a.box[1] + a.box[3]) / 2 < b.box[3];
   const photos = out.filter((o) => o.photo).sort((a, b) => (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]) - (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]));
   const keep = photos.filter((o, i) => !photos.slice(0, i).some((p) => inside(o, p)));
   for (const l of lines) l.hidden = keep.some((p) => inside(l, p));
-  return { graphics: [...keep, ...out.filter((o) => !o.photo && !keep.some((p) => inside(o, p)))], erase: erase.filter((_, i) => !lines[i].hidden) };
+  return { graphics: [...keep, ...[...vec, ...out.filter((o) => !o.photo)].filter((o) => !keep.some((p) => inside(o, p)))], erase: erase.filter((_, i) => !lines[i].hidden) };
 }
 
 // Pixels RGBA de uma figura; desenhos perdem o papel e o texto que será recriado.

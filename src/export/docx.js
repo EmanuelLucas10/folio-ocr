@@ -1,5 +1,7 @@
 import * as D from 'docx';
-import { bytes, familyName, ptWidth, shrink, viewOf, linesOf, align, breathe } from './common.js';
+import { bytes, fontBytes, usedFonts, familyName, ptWidth, shrink, viewOf, linesOf, align, breathe } from './common.js';
+import { placed } from '../lib/render.js';
+import { shapeBlob } from '../lib/clean.js';
 import { metrics } from '../lib/fonts.js';
 import { tableRows } from './epub.js';
 
@@ -17,14 +19,14 @@ export async function makeDocx(pr, pages, on) {
     if (image) anchor.push(await pic(await shrink(pg.blob), [0, 0, pg.w, pg.h]));
     else {
       const tabs = r.blocks.filter((b) => b.table).map((b) => { const l = linesOf(r, b); return [Math.min(...l.map((q) => q.box[0])), Math.min(...l.map((q) => q.box[1])), Math.max(...l.map((q) => q.box[2])), Math.max(...l.map((q) => q.box[3]))]; });
-      for (const g of r.graphics) if (!tabs.some((t) => g.box[1] < t[1] + 40 && g.box[3] > t[3] - 40 && g.box[0] < t[0] + 40)) anchor.push(await pic(g.blob, g.box));
-      for (const l of r.lines) if (l.math && !l.hidden) anchor.push(await pic(l.crop.blob, l.crop.box));
+      for (const g of r.graphics) if (!tabs.some((t) => g.box[1] < t[1] + 40 && g.box[3] > t[3] - 40 && g.box[0] < t[0] + 40)) anchor.push(await pic(g.blob || await shapeBlob(g), g.box));
+      for (const l of r.lines) if (l.math && !l.hidden) { const m = l.img || l.crop; anchor.push(await pic(m.blob, m.box)); }
     }
     if (r && !image) for (const b of r.blocks) {
       const ls = linesOf(r, b).filter((l) => !l.hidden && !l.math);
       if (!ls.length) continue;
       const x0 = Math.min(...ls.map((l) => l.box[0])), x1 = Math.max(...ls.map((l) => l.box[2])), size = ls[0].size;
-      const font = (l) => familyName(l.fam), run = (l, w, t) => new D.TextRun({ text: t, bold: !!(w.b ?? l.bold), italics: !!(w.i ?? l.italic), font: font(l), size: Math.max(2, Math.round(l.size * k * 2)), color: (l.color || '#1a1a1a').slice(1) });
+      const font = (l) => familyName(l.fam), run = (l, w, t) => new D.TextRun({ text: t, bold: !!(w.b ?? l.bold), italics: !!(w.i ?? l.italic), font: font(l), scale: l.k && Math.abs(l.k - 1) > 0.01 ? Math.round(l.k * 100) : undefined, size: Math.max(2, Math.round(l.size * k * 2)), color: (l.color || '#1a1a1a').slice(1) });
       if (b.table) {
         const l = ls[0], none = { style: D.BorderStyle.SINGLE, size: 4, color: '888888' };
         const X = b.table.xs, Y = b.table.ys, end = x1 + size * 1.4, ok = X?.every((v, i) => isFinite(v) && v > (X[i - 1] ?? -1)) && Y?.every((v, i) => isFinite(v) && v > (Y[i - 1] ?? -1));
@@ -38,6 +40,7 @@ export async function makeDocx(pr, pages, on) {
       const cols = ls.reduce((o, l) => { const c = o[o.length - 1]; if (c && l.base > c[c.length - 1].base + 0.5 * l.size) c.push(l); else o.push([l]); return o; }, []);
       for (const c of cols) {
         const cx = Math.min(...c.map((l) => l.box[0])), cr = Math.max(...c.map((l) => l.box[2])), al = align(c, pg.w), lead = c.length > 1 ? (c[c.length - 1].base - c[0].base) / (c.length - 1) : c[0].size * 1.2, m = metrics('x', c[0].fam);
+        for (const l of c) { const p = placed(l).map((q) => [q.k, q.t.length]), t = p.reduce((a, q) => a + q[1], 0); l.k = Math.max(0.7, Math.min(1.4, p.reduce((a, q) => a + q[0] * q[1], 0) / Math.max(1, t))); }
         const kidsR = [];
         c.forEach((l, i) => { if (i) kidsR.push(new D.TextRun({ break: 1 })); l.words.forEach((w, j) => kidsR.push(run(l, w, w.t + (j < l.words.length - 1 ? ' ' : '')))); });
         const slack = 0.06 * (cr - cx) + size;
@@ -53,5 +56,8 @@ export async function makeDocx(pr, pages, on) {
     await breathe();
   }
   on?.(1);
-  return D.Packer.toBlob(new D.Document({ title: pr.title || 'Sem título', creator: pr.author || 'Fólio OCR', sections }));
+  // As fontes vão dentro do arquivo: o Word mostra a página certa mesmo sem elas instaladas.
+  const fonts = {}, FACE = { r: 'data', b: 'bold', i: 'italic', bi: 'boldItalic' };
+  for (const [f, x] of Object.values(usedFonts(pages.filter((p) => p.result && viewOf(p, pr) !== 'facsimile')))) { const o = (fonts[f] ||= { name: familyName(f), data: await fontBytes(f, 'r') }); o[FACE[x]] = await fontBytes(f, x); }
+  return D.Packer.toBlob(new D.Document({ fonts: Object.values(fonts), title: pr.title || 'Sem título', creator: pr.author || 'Fólio OCR', sections }));
 }

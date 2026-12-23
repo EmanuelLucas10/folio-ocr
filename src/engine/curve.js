@@ -1,5 +1,5 @@
 // Desfaz a curvatura da folha: primeiro pelas bordas de cima e de baixo, depois pelas próprias linhas de leitura.
-import { resize, median } from './img.js';
+import { fromRGBA, resize, median } from './img.js';
 import { proj } from './find.js';
 const lerp = (a, t) => { const x = Math.max(0, Math.min(0.99999, t)) * (a.length - 1), i = x | 0; return a[i] + (a[i + 1] - a[i]) * (x - i); };
 
@@ -83,11 +83,11 @@ function solve(A, b) {
 }
 
 // Superfície de desvio D(x, y) que deixa todas as linhas de leitura retas. null: nada a corrigir ou sem base para isso.
-export function lineField(g) {
+export function lineField(g, fine) {
   const { lines, w, h, xh } = traces(g);
   if (lines.length < 2) return null;
   const span = (Math.max(...lines.map((l) => l[l.length - 1][0])) - Math.min(...lines.map((l) => l[0][0]))) / w, many = lines.length >= 6 && span > 0.5;
-  const px = (x) => { const u = (2 * x) / w - 1; return many ? [u, u * u, u ** 3, u ** 4] : span > 0.4 ? [u, u * u] : [u]; }, two = lines.length >= 4 && Math.max(...lines.map((l) => l[0][1])) - Math.min(...lines.map((l) => l[0][1])) > 0.25 * h;
+  const px = (x) => { const u = (2 * x) / w - 1; return many ? (fine ? [u, u * u, u ** 3, u ** 4, u ** 5, u ** 6, u ** 7] : [u, u * u, u ** 3, u ** 4]) : span > 0.4 ? [u, u * u] : [u]; }, two = lines.length >= 4 && Math.max(...lines.map((l) => l[0][1])) - Math.min(...lines.map((l) => l[0][1])) > 0.25 * h;
   const basis = (x, y) => { const a = px(x), v = (2 * y) / h - 1; return two ? [...a, ...a.map((k) => k * v)] : a; };
   const R = lines.map((l) => { const yc = median(l.map((p) => p[1])); return { yc, p: l.map((p) => ({ y: p[1], f: basis(p[0], yc), k: 1 })) }; });
   const n = R[0].p[0].f.length;
@@ -107,6 +107,19 @@ export function lineField(g) {
   }
   const after = res();
   let amp = 0; for (let x = 0; x <= w; x += w / 10) for (const y of [0, h / 2, h]) amp = Math.max(amp, Math.abs(basis(x, y).reduce((s, v, i) => s + v * K[i], 0)));
-  if (after > 0.88 * before || before < 0.05 * xh || amp > 0.14 * h) return null;
+  if (after > 0.88 * before || before < (fine ? 0.09 : 0.05) * xh || amp > 0.14 * h) return null;
   return { D: (x, y) => basis(x * w, y * h).reduce((s, v, i) => s + v * K[i], 0) / h, before, after, xh, n: lines.length, amp: amp / h };
+}
+
+// Endireita as linhas em duas passadas (a segunda pega a curva forte junto da dobra), com uma única reamostragem. null: já está reta.
+export function dewarp(p) {
+  const { d, w, h } = p, maps = [];
+  let out = null;
+  for (const fine of [false, true]) {
+    const q = out || p, f = lineField(fromRGBA(q.d, w, h), fine);
+    if (!f) { if (fine) break; continue; }
+    maps.push(f.D);
+    out = { d: remap(d, w, h, w, h, (x, y) => { let v = y; for (let i = maps.length - 1; i >= 0; i--) v += maps[i](x, v); return [x * w, v * h]; }), w, h };
+  }
+  return out && { ...out, map: (x, y) => { let v = y; for (let i = maps.length - 1; i >= 0; i--) v += maps[i](x, v); return v; } };
 }

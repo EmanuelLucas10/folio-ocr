@@ -1,9 +1,11 @@
 import JSZip from 'jszip';
 import katex from 'katex';
 import { esc, pageHtml, PAGE_CSS } from '../lib/render.js';
+import { raster, shapeBlob } from '../lib/clean.js';
 import { css } from '../lib/fonts.js';
 import { fontBytes, usedFonts, shrink, viewOf, runs, linesOf, items, paragraphs, align, breathe } from './common.js';
 
+const face = (pg, pr) => (pg.result && viewOf(pg, pr) !== 'facsimile' ? raster(pg.result, 1600) : shrink(pg.blob, 1600));
 const doc = (title, head, body, attr = '') => `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="pt-BR" xml:lang="pt-BR"><head><meta charset="utf-8"/><title>${esc(title)}</title>${head}</head><body${attr}>
@@ -42,7 +44,7 @@ export async function makeFixed(pr, pages, on) {
   const b = book(pr, true), toc = [], list = [];
   b.add('page.css', (await faces(b, pages)) + `html,body{margin:0;padding:0}` + PAGE_CSS, 'text/css');
   const cv = pages.find((p) => p.cover) || pages[0];
-  b.setCover(await shrink(cv.blob, 1600));
+  b.setCover(await face(cv, pr));
   for (const [i, pg] of pages.entries()) {
     on?.(i / pages.length);
     const r = pg.result || { w: pg.w, h: pg.h, lines: [], graphics: [], blocks: [] }, view = pg.result ? viewOf(pg, pr) : 'facsimile', href = `p${i + 1}.xhtml`, img = view === 'facsimile' ? await shrink(pg.blob) : null;
@@ -67,7 +69,7 @@ export async function makeReflow(pr, pages, on) {
   const ff = Object.fromEntries(['r', 'b', 'i', 'bi'].map((s) => [`${main}-${s}`, [main, s]]));
   b.add('book.css', (await faces(b, [], ff)) + `body{font-family:'${css(main)}','fo-fallback',serif;line-height:1.5;margin:0 5%}p{margin:0;text-indent:1.4em;text-align:justify}p.c,figure{text-align:center;text-indent:0;margin:1em 0}p.n{text-indent:0}h2{text-align:center;line-height:1.25;margin:2em 0 1em;page-break-after:avoid}img{max-width:100%}table{border-collapse:collapse;margin:1em auto}td,th{border:1px solid #888;padding:.3em .6em;text-align:left}.pb{font-size:.68em;color:#777;font-weight:400;font-style:normal;padding:0 .4em;white-space:nowrap}aside{font-size:.85em;margin:1em 0;border-top:1px solid #aaa;padding-top:.5em}ul{list-style:none;padding-left:1.2em}.eq{text-align:center;margin:1em 0}`, 'text/css');
   const cv = pages.find((p) => p.cover);
-  if (cv) { b.setCover(await shrink(cv.blob, 1600)); b.xhtml('capa.xhtml', doc('Capa', '', `<div style="text-align:center"><img src="img/capa.jpg" alt="Capa: ${esc(pr.title)}" style="max-height:100vh"/></div>`)); list.push({ href: 'capa.xhtml', t: 'Capa' }); }
+  if (cv) { b.setCover(await face(cv, pr)); b.xhtml('capa.xhtml', doc('Capa', '', `<div style="text-align:center"><img src="img/capa.jpg" alt="Capa: ${esc(pr.title)}" style="max-height:100vh"/></div>`)); list.push({ href: 'capa.xhtml', t: 'Capa' }); }
   let html = [], open = null, file = 1, mathUsed = false;
   const flushP = () => { if (open) { html.push(`<p${open.c ? ` class="${open.c}"` : ''}>${open.h}</p>`); open = null; } };
   const close = () => { flushP(); if (html.length) { b.xhtml(`t${file}.xhtml`, doc(pr.title || 'Livro', '<link rel="stylesheet" href="book.css"/>', html.join('\n')), mathUsed ? 'mathml' : ''); file++; html = []; mathUsed = false; } };
@@ -97,8 +99,8 @@ export async function makeReflow(pr, pages, on) {
     for (const e of el) {
       if (e.g) {
         if (!e.g.photo && e.h < 0.02 * r.h && e.w > 0.1 * r.w) { flushP(); html.push('<hr/>'); continue; }
-        const png = e.g.blob.type === 'image/png', f = `img/p${i}-${e.k}.${png ? 'png' : 'jpg'}`;
-        b.add(f, e.g.blob, png ? 'image/png' : 'image/jpeg');
+        const gb = e.g.blob || await shapeBlob(e.g), png = gb.type === 'image/png', f = `img/p${i}-${e.k}.${png ? 'png' : 'jpg'}`;
+        b.add(f, gb, png ? 'image/png' : 'image/jpeg');
         const o = open; open = null; if (o) html.push(`<p${o.c ? ` class="${o.c}"` : ''}>${o.h}</p>`);
         html.push(`<figure>${put()}<img src="${f}" alt="Figura" style="width:${Math.round((e.w / r.w) * 100)}%"/></figure>`); continue;
       }

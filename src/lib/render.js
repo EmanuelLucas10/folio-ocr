@@ -30,16 +30,17 @@ export function setText(l, text) {
 export const doubtful = (r) => (r ? r.lines.filter((l) => !l.hidden && (l.q || l.words.some((w) => w.q))) : []);
 
 const n = (v) => Math.round(v * 100) / 100;
+const vector = (g, i) => `<div class="g" data-g="${i}" style="left:${g.box[0]}px;top:${g.box[1]}px;width:${g.box[2] - g.box[0]}px;height:${g.box[3] - g.box[1]}px">${g.shapes.map((s) => `<i style="left:${n(s.b[0] - g.box[0])}px;top:${n(s.b[1] - g.box[1])}px;width:${n(s.b[2] - s.b[0])}px;height:${n(s.b[3] - s.b[1])}px;background:${s.c}"></i>`).join('')}</div>`;
 // url(blob, id) devolve o endereço da figura. Usado na tela e no EPUB de layout fixo.
 export function pageHtml(r, view, url, image) {
   const fac = view === 'facsimile', o = [];
   if (fac) o.push(`<img class="pg" src="${url(image, 'page')}" alt="" style="left:0;top:0;width:${r.w}px;height:${r.h}px"/>`);
-  else r.graphics.forEach((g, i) => o.push(`<img class="g" data-g="${i}" src="${url(g.blob, 'g' + i)}" alt="${g.photo ? 'Figura' : ''}" style="left:${g.box[0]}px;top:${g.box[1]}px;width:${g.box[2] - g.box[0]}px;height:${g.box[3] - g.box[1]}px"/>`));
+  else r.graphics.forEach((g, i) => o.push(g.shapes ? vector(g, i) : `<img class="g" data-g="${i}" src="${url(g.blob, 'g' + i)}" alt="${g.photo ? 'Figura' : ''}" style="left:${g.box[0]}px;top:${g.box[1]}px;width:${g.box[2] - g.box[0]}px;height:${g.box[3] - g.box[1]}px"/>`));
   for (const l of r.lines) {
     const ghost = fac || l.hidden, q = l.q || l.words.some((w) => w.q);
     if (l.math && l.crop) {
-      const b = l.crop.box, st = `left:${b[0]}px;top:${b[1]}px;width:${b[2] - b[0]}px;height:${b[3] - b[1]}px`;
-      o.push(fac ? `<div class="l m ghost" data-l="${l.id}" style="${st}"></div>` : `<img class="l m${q ? ' q' : ''}" data-l="${l.id}" src="${url(l.crop.blob, 'm' + l.id)}" alt="${esc(l.text)}" style="${st}"/>`);
+      const m = l.img || l.crop, b = m.box, st = `left:${b[0]}px;top:${b[1]}px;width:${b[2] - b[0]}px;height:${b[3] - b[1]}px`;
+      o.push(fac ? `<div class="l m ghost" data-l="${l.id}" style="${st}"></div>` : `<img class="l m${q ? ' q' : ''}" data-l="${l.id}" src="${url(m.blob, 'm' + l.id)}" alt="${esc(l.text)}" style="${st}"/>`);
       continue;
     }
     const ws = placed(l).map((p) => {
@@ -50,7 +51,7 @@ export function pageHtml(r, view, url, image) {
   }
   return o.join('\n');
 }
-export const PAGE_CSS = `.page{position:relative;overflow:hidden;background:#fff}.page img{position:absolute;display:block;max-width:none}.page .l{position:absolute;left:0;height:1em;white-space:pre}.page .l span{position:absolute;top:0;transform-origin:0 0;white-space:pre}.page .ghost,.page .ghost span{color:transparent!important}`;
+export const PAGE_CSS = `.page{position:relative;overflow:hidden;background:#fff}.page img{position:absolute;display:block;max-width:none}.page .g,.page .g i{position:absolute;display:block}.page .l{position:absolute;left:0;height:1em;white-space:pre}.page .l span{position:absolute;top:0;transform-origin:0 0;white-space:pre}.page .ghost,.page .ghost span{color:transparent!important}`;
 
 export const pageNumber = (r) => {
   for (const b of r.blocks) if (b.label === 'Page-Footer' || b.label === 'Page-Header') for (const id of b.lines) {

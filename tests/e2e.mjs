@@ -15,7 +15,8 @@ try {
   await fc.setFiles(files.map((f) => 'tests/pages/' + f));
   await p.waitForURL(/recorte|#\/p\/\w+$/); await p.waitForTimeout(600);
   if (p.url().includes('recorte')) { await shot('2-recorte'); await p.getByRole('button', { name: files.length > 1 ? /Confirmar todas/ : 'Confirmar' }).click(); await p.waitForURL(/#\/p\/\w+$/, { timeout: 30000 }); log('recortado'); }
-  if (math) { await p.getByText('Ajustes').click(); await p.getByText('Ler fórmulas').click(); await p.getByText('Pronto').click(); }
+  if (process.env.CAPA) { await p.waitForTimeout(500); await p.evaluate(() => new Promise((ok) => { const q = indexedDB.open('folio-ocr'); q.onsuccess = () => { const o = q.result.transaction('pages', 'readwrite').objectStore('pages'), g = o.getAll(); g.onsuccess = () => { const x = g.result.sort((a, b) => a.created - b.created || a.pos - b.pos).at(-1); x.cover = true; o.put(x).onsuccess = ok; }; }; })); await p.reload(); await p.waitForTimeout(500); }
+  if (!math) { await p.getByText('Ajustes').click(); await p.getByText('Ler fórmulas').click(); await p.getByText('Pronto').click(); }
   await p.locator('input.ti').fill('O Relojoeiro de Olinda'); await p.locator('input.au').fill('Maria do Carmo Falcão'); await p.locator('input.au').blur();
   await p.waitForTimeout(300); await p.getByRole('button', { name: /^Ler p/ }).click();
   await p.exposeFunction('tick', (s) => log('  >', s)); await p.evaluate(() => { let l = ''; const f = () => { const t = document.querySelector('.note[role=status] b')?.textContent; if (t && t !== l) tick((l = t)); requestAnimationFrame(f); }; f(); });

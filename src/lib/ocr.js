@@ -2,6 +2,8 @@
 import * as db from './store.js';
 import { loadFonts, styleLines } from './fonts.js';
 import { pageNumber } from './render.js';
+import { harmonize, mathImage, raster, tidy } from './clean.js';
+import { ready, load, onLoad } from './models.js';
 
 const base = new URL('./', document.baseURI).href;
 export const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -18,7 +20,7 @@ function spawn() {
     d.error ? p.no(new Error(d.error)) : p.ok(d.ok);
   };
   w.onerror = (e) => { for (const p of wait.values()) p.no(new Error(e.message || 'O motor de leitura parou.')); wait.clear(); };
-  const call = (op, a = {}, on) => new Promise((ok, no) => { const id = ++n; wait.set(id, { ok, no, on }); w.postMessage({ op, id, ...a }); });
+  const call = (op, a = {}, on, move = []) => new Promise((ok, no) => { const id = ++n; wait.set(id, { ok, no, on }); w.postMessage({ op, id, ...a }, move); });
   call('init', { base });
   return { call, kill: () => w.terminate() };
 }
@@ -64,9 +66,13 @@ export function merge(l, data) {
 }
 
 export async function readPage(pg, pr, on = () => {}) {
+  if (load.state !== 'ok') {
+    const tell = () => load.state === 'get' && on({ stage: 'download', p: load.got / load.total }), off = onLoad(tell);
+    try { tell(); await ready(!!pr.math && !pg.cover); } catch (e) { console.warn(e); } finally { off(); } // sem Cache Storage, o motor baixa por conta própria
+  }
   reader ||= spawn();
   await loadFonts();
-  const opts = { math: !!pr.math && !pg.cover, cover: !!pg.cover, threads: threads() };
+  const opts = { math: !!pr.math && !pg.cover, cover: !!pg.cover, cropped: !!pg.cropped, threads: threads() };
   const r = await reader.call('read', { blob: pg.blob, opts }, on);
   const byId = new Map(r.lines.map((l) => [l.id, l]));
   if (r.recheck.length) {
@@ -84,10 +90,13 @@ export async function readPage(pg, pr, on = () => {}) {
   on({ stage: 'draw', p: 0 });
   const f = await reader.call('finish', { lines, opts });
   lines = f.lines;
-  styleLines(lines, r.blocks, f.maps);
+  const fonts = styleLines(lines, r.blocks, f.maps), photo = !!pg.cropped;
+  if (photo) tidy(lines, r.blocks, r.w);
+  for (const l of lines) if (l.math) l.img = await mathImage(l);
   if (r.image) { pg.blob = r.image; pg.thumb = await thumb(r.image); }
   pg.w = r.w; pg.h = r.h;
-  pg.result = { w: r.w, h: r.h, blocks: r.blocks, lines, graphics: f.graphics };
+  pg.result = { w: r.w, h: r.h, blocks: r.blocks, lines, graphics: f.graphics, plain: r.plain, fonts, tidy: photo };
+  if (r.plain) pg.thumb = await raster(pg.result, 360);
   pg.num = pageNumber(pg.result);
   pg.state = 'done'; pg.err = '';
   return pg;
@@ -133,6 +142,7 @@ export async function start(pid) {
       const now = await db.page(pg.id);
       if (now) await db.savePage({ ...pg, pos: now.pos });
     }
+    for (const p of harmonize(await db.pages(pid))) await db.savePage({ ...p, thumb: await raster(p.result, 360) });
   } catch (e) { queue.error = e.name === 'QuotaExceededError' ? 'O aparelho está sem espaço para salvar as páginas.' : e.message; }
   finally { lock?.release?.(); await new Promise((r) => setTimeout(r, 200)); // a tela recebe a última página antes de a fila sumir
     Object.assign(queue, { pid: null, page: null }); ping(); }
@@ -141,15 +151,15 @@ export const pause = () => { queue.stop = true; ping(); };
 
 /* ---------- entrada de arquivos ---------- */
 const nextPos = async (pid) => ((await db.pages(pid)).at(-1)?.pos ?? 0) + 1;
-export async function addPhoto(pid, blob, cover = false) {
-  const a = await photoTool().call('analyze', { blob });
-  if (cover) a.spread = false;
-  return db.savePage({ id: db.uid(), pid, pos: cover ? 0 : await nextPos(pid), cover, state: 'crop', src: blob, crop: { quad: a.quad, spread: a.spread, gutter: a.gutter, turn: 0, found: a.found }, thumb: await thumb(blob) });
+// pages: 1 = uma página por foto, 2 = livro aberto, 0 = descobrir (arquivos importados).
+export async function addPhoto(pid, blob, cover = false, pages = 0) {
+  const a = await photoTool().call('analyze', { blob, cover, pages: cover ? 1 : pages });
+  return db.savePage({ id: db.uid(), pid, pos: cover ? 0 : await nextPos(pid), cover, state: 'crop', src: blob, crop: { quad: a.quad, spread: a.spread, gutter: a.gutter, curve: a.curve, turn: 0, found: a.found }, thumb: await thumb(blob) });
 }
 export async function confirmCrop(pg) {
-  const parts = await photoTool().call('cut', { blob: pg.src, ...pg.crop });
+  const parts = await photoTool().call('cut', { blob: pg.src, cover: !!pg.cover, ...pg.crop }), cropped = pg.crop.quad.some(([x, y]) => (x > 0.004 && x < 0.996) || (y > 0.004 && y < 0.996));
   const all = await db.pages(pg.pid), after = all.find((p) => p.pos > pg.pos)?.pos ?? pg.pos + 1;
-  for (let i = 0; i < parts.length; i++) await db.savePage({ id: i ? db.uid() : pg.id, pid: pg.pid, pos: pg.pos + ((after - pg.pos) * i) / parts.length, cover: pg.cover && !i, state: 'queue', ...parts[i] });
+  for (let i = 0; i < parts.length; i++) await db.savePage({ id: i ? db.uid() : pg.id, pid: pg.pid, pos: pg.pos + ((after - pg.pos) * i) / parts.length, cover: pg.cover && !i, state: 'queue', cropped, ...parts[i] });
 }
 export async function addPdf(pid, file, on) {
   const pdfjs = await import('pdfjs-dist'), url = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;

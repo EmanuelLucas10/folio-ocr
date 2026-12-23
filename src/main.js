@@ -5,6 +5,7 @@ import { Home, About } from './ui/home.js';
 import { Project } from './ui/project.js';
 import { Camera, Confirm } from './ui/capture.js';
 import { Editor } from './ui/editor.js';
+import { preload } from './lib/models.js';
 
 function App() {
   const [r, set] = useState(location.hash);
@@ -32,4 +33,5 @@ const start = () => render(html`<${App}/>`, document.getElementById('app'));
     } catch (e) { console.warn('Uso offline indisponível', e); }
   }
   start();
+  preload();
 })();

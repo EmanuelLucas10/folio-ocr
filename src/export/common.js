@@ -2,7 +2,7 @@ import { FAMILIES, suffix, fontUrl } from '../lib/fonts.js';
 export const CM = 72 / 2.54;
 export const ptWidth = (pg, pr) => pg.pt || (pr.width || 14) * CM;
 export const bytes = async (b) => new Uint8Array(await b.arrayBuffer());
-export const viewOf = (pg, pr) => (pg.cover ? 'facsimile' : pr.view);
+export const viewOf = (pg, pr) => (pg.cover && !pg.result?.plain ? 'facsimile' : pr.view);
 const hold = new Map();
 export const fontBytes = async (f, s) => {
   const u = f === 'fallback' ? new URL('fonts/fallback.ttf', document.baseURI).href : fontUrl(f, s.includes('b'), s.includes('i'));

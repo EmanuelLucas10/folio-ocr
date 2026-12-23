@@ -11,7 +11,7 @@ export async function makePdf(pr, pages, on) {
   doc.setLanguage('pt-BR'); doc.setCreator('Fólio OCR'); doc.setProducer('Fólio OCR');
   const font = async (f, s) => {
     const k = f + s;
-    if (!fonts[k]) { const x = await doc.embedFont(await fontBytes(f, s), { subset: f === 'fallback' }); fonts[k] = { x, set: new Set(x.getCharacterSet()) }; }
+    if (!fonts[k]) { const x = await doc.embedFont(await fontBytes(f, s), { subset: f === 'fallback', features: { liga: false, clig: false, dlig: false } }); fonts[k] = { x, set: new Set(x.getCharacterSet()) }; }
     return fonts[k];
   };
   const covers = (f, t) => [...t].every((c) => f.set.has(c.codePointAt(0)));
@@ -21,11 +21,11 @@ export async function makePdf(pr, pages, on) {
     if (view === 'facsimile' || !r) P.drawImage(await doc.embedJpg(await bytes(await shrink(pg.blob))), { x: 0, y: 0, width: W, height: H });
     if (!r) continue;
     const pic = async (blob, b) => { const d = await bytes(blob); P.drawImage(await (blob.type === 'image/png' ? doc.embedPng(d) : doc.embedJpg(d)), { x: b[0] * k, y: H - b[3] * k, width: (b[2] - b[0]) * k, height: (b[3] - b[1]) * k }); };
-    if (view !== 'facsimile') for (const g of r.graphics) await pic(g.blob, g.box);
+    if (view !== 'facsimile') for (const g of r.graphics) if (g.shapes) for (const s of g.shapes) P.drawRectangle({ x: s.b[0] * k, y: H - s.b[3] * k, width: (s.b[2] - s.b[0]) * k, height: (s.b[3] - s.b[1]) * k, color: rgb(...[1, 3, 5].map((i) => parseInt(s.c.slice(i, i + 2), 16) / 255)) }); else await pic(g.blob, g.box);
     for (const l of r.lines) {
       let ws, ghost = view === 'facsimile' || l.hidden, size = l.size, base = l.base;
       if (l.math) {
-        if (!ghost && l.crop) await pic(l.crop.blob, l.crop.box);
+        if (!ghost && l.crop) { const m = l.img || l.crop; await pic(m.blob, m.box); }
         const m = metrics(l.text, 'tinos'), b = l.box;
         ghost = true; size = Math.min((b[3] - b[1]) * 0.7, 40); base = b[3] - 0.25 * (b[3] - b[1]);
         ws = [{ t: l.text, x: b[0], k: Math.max(0.2, Math.min(2, (b[2] - b[0]) / Math.max(1, m.w * size))), b: false, i: false }];

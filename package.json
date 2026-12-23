@@ -1,6 +1,6 @@
 {
   "name": "folio-ocr",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Fotos de livros e PDFs para e-book, PDF pesquisável e Word, com tudo no lugar.",
   "scripts": {
     "test": "node tests/e2e.mjs foto.jpg a",
@@ -30,7 +30,8 @@
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "preact": "^11.3.0",
-    "tesseract.js": "^7.0.0"
+    "tesseract.js": "^7.0.0",
+    "wasm-feature-detect": "^1.10.1"
   },
   "devDependencies": {
     "jpeg-js": "^0.4.4",
