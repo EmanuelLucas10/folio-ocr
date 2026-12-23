@@ -1,0 +1,40 @@
+// Segunda parte: câmera simulada com capa, PDF, celular, tema escuro, edição, cópia de segurança e uso sem internet.
+import { chromium } from 'playwright-core';
+import { preview } from 'vite';
+import fs from 'fs';
+const port = +(process.env.PORT || 4182), out = 'tests/out/', srv = process.env.URL ? null : await preview({ preview: { port, strictPort: true }, logLevel: 'error' });
+const url = process.env.URL || `http://localhost:${port}/`;
+const tag = process.env.DARK ? 'n' : 'm';
+const T = Date.now(), log = (...a) => console.log(((Date.now() - T) / 1000).toFixed(1) + 's', ...a);
+fs.rmSync(`${out}perfil-${tag}`, { recursive: true, force: true });
+const ctx = await chromium.launchPersistentContext(`${out}perfil-${tag}`, { channel: 'chrome', viewport: { width: 375, height: 812 }, hasTouch: true, colorScheme: process.env.DARK ? 'dark' : 'light', acceptDownloads: true, permissions: ['camera'], args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${process.cwd()}/tests/out/camera.mjpeg`] }), p = ctx.pages()[0];
+await ctx.addInitScript(() => { globalThis.FOLIO_LOG = true; });
+p.on('console', (m) => m.type() === 'debug' && console.log('   ', m.text()));
+p.on('pageerror', (e) => log('ERRO', e.message)); p.on('console', (m) => ['error', 'warning'].includes(m.type()) && log(m.type(), m.text().slice(0, 300)));
+const shot = async (n) => { await p.screenshot({ path: `${out}${tag}-${n}.png` }); const w = await p.evaluate(() => [document.documentElement.scrollWidth, innerWidth]); if (w[0] > w[1]) log('ESTOURA A LARGURA', n, w); };
+const done = () => p.waitForFunction(() => !document.querySelector('.note progress') && document.querySelectorAll('.st').length, null, { timeout: 60000 });
+const read = async () => { await p.getByRole('button', { name: /^Ler p/ }).click(); await p.waitForTimeout(1200); await done(); };
+const pick = async (btn, f) => { const [c] = await Promise.all([p.waitForEvent('filechooser'), btn.click()]); await c.setFiles(f); };
+try {
+  await p.goto(url); await p.getByText('Biblioteca').first().waitFor(); await p.waitForTimeout(800); await shot('1-inicio');
+  await p.getByRole('button', { name: 'Escanear livro' }).click(); await p.locator('video').waitFor(); await p.waitForTimeout(2500);
+  log('câmera:', await p.locator('.cam .msg').innerText()); await shot('2-camera');
+  await p.getByRole('button', { name: 'Fotografar' }).click(); await p.waitForFunction(() => /Próxima|Duas/.test(document.querySelector('.cam .msg').textContent), null, { timeout: 15000 });
+  await p.getByRole('button', { name: 'Fotografar' }).click(); await p.getByRole('button', { name: 'Pronto (2)' }).waitFor({ timeout: 15000 }); await shot('3-camera2');
+  await p.getByRole('button', { name: 'Pronto (2)' }).click(); await p.getByText('Conferir a capa').waitFor(); await p.waitForTimeout(500); await shot('4-capa');
+  await p.getByRole('button', { name: /Confirmar todas/ }).click(); await p.waitForURL(/#\/p\/\w+$/); log('duas fotos recortadas'); await shot('5-livro');
+  await p.goto(url + '#/'); await pick(p.getByRole('button', { name: 'Converter arquivos' }), 'tests/out/b-pesquisável.pdf');
+  await p.waitForURL(/#\/p\/\w+$/, { timeout: 30000 }); await p.waitForTimeout(500); log('PDF aberto', await p.locator('.st').count(), 'páginas'); await read(); log('PDF lido'); await shot('6-pdf');
+  const id = p.url().match(/p\/(\w+)/)[1], pg = await p.evaluate((id) => new Promise((r) => { const q = indexedDB.open('folio-ocr'); q.onsuccess = () => { const g = q.result.transaction('pages').objectStore('pages').getAll(); g.onsuccess = () => r(g.result.filter((x) => x.pid === id).sort((a, b) => a.pos - b.pos).map((x) => ({ id: x.id, b: x.result.lines.filter((l) => l.bold).map((l) => l.text + ' ' + l.words.map((w) => w.gb).join('/')).join(' | '), t: x.result.lines.map((l) => l.text).join(' | ') }))); }; }), id);
+  log('negrito:', pg[1].b); log('texto do PDF:', pg.map((x) => x.t.slice(0, 160)).join(' //// '));
+  await p.goto(`${url}#/p/${id}/editar/${pg[1].id}`); await p.locator('.page .l span').first().waitFor(); await p.waitForTimeout(600); await shot('7-editor');
+  fs.writeFileSync(out + tag + '-editor.html', await p.evaluate(() => document.querySelector('#app')?.innerHTML || document.body.innerHTML));
+  await p.locator('.page .l span').first().click(); await p.waitForTimeout(400); await shot('8-editar');
+  await p.goto(`${url}#/p/${id}`); await p.getByRole('button', { name: 'Ajustes' }).click(); await p.waitForTimeout(300); await shot('9-ajustes');
+  const [bk] = await Promise.all([p.waitForEvent('download'), p.getByText(/Salvar cópia/).last().click()]); await bk.saveAs(out + tag + '.folio.zip'); log('cópia', bk.suggestedFilename(), fs.statSync(out + tag + '.folio.zip').size);
+  await p.goto(url + '#/sobre'); await p.waitForTimeout(300); await shot('10-sobre');
+  await p.goto(url + '#/'); await pick(p.getByRole('button', { name: 'Restaurar cópia' }), out + tag + '.folio.zip'); await p.waitForURL(/#\/p\/\w+$/); await p.waitForTimeout(500); log('restaurado com', await p.locator('.st').count(), 'páginas; id novo:', !p.url().includes(id));
+  await ctx.setOffline(true); await p.reload(); await p.locator('.st').first().waitFor({ timeout: 10000 }); log('abre sem internet');
+  await p.goto(url + '#/'); await pick(p.getByRole('button', { name: 'Converter arquivos' }), 'tests/pages/texto.png'); await p.waitForURL(/recorte/); await p.waitForTimeout(500); await p.getByRole('button', { name: 'Confirmar' }).click(); await p.waitForURL(/#\/p\/\w+$/); await read(); { const t = await p.locator('.st').first().innerText(); log('lê sem internet:', t); if (/fila|erro/i.test(t)) throw new Error('não leu sem internet'); } await shot('11-offline');
+} catch (e) { log('FALHOU', e.message.slice(0, 500)); await shot('falha'); process.exitCode = 1; }
+await ctx.close(); await srv?.close?.(); process.exit();
